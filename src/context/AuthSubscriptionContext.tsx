@@ -328,7 +328,10 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     return true;
   }, [user, profile]);
 
-  const usedTrialAnalyses = user ? profile?.trialAnalysesUsed ?? 0 : guestTrialCount;
+  const usedTrialAnalyses =
+    user && user.emailVerified && profile
+      ? Math.max(profile.trialAnalysesUsed ?? 0, 0)
+      : guestTrialCount;
   const remainingTrialAnalyses = isSubscribed
     ? Number.POSITIVE_INFINITY
     : Math.max(0, FREE_TRIAL_LIMIT - usedTrialAnalyses);
@@ -447,14 +450,14 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     if (user && user.emailVerified && profile) {
       try {
         await incrementUserTrialCount(user.uid, profile.trialAnalysesUsed || 0);
+        return;
       } catch {
-        // non-blocking
+        // fallback to local device counter if offline/blocked
       }
-    } else if (!user) {
-      const next = guestTrialCount + 1;
-      setGuestTrialCount(next);
-      writeGuestTrialCount(next);
     }
+    const next = guestTrialCount + 1;
+    setGuestTrialCount(next);
+    writeGuestTrialCount(next);
   };
 
   const activatePlan = async (planId: 'monthly' | 'annual') => {

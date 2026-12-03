@@ -51,6 +51,17 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(express.json({ limit: '65mb' }));
 app.use(express.urlencoded({ extended: true, limit: '65mb' }));
 
+// Allow cross-origin requests from GitHub Pages / custom domains when hosted separately
+app.use('/api', (req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  return next();
+});
+
 // =============================================
 // المحرك الموحد للمستشار العدلي الذكي: Google Gemini API فقط (Gemini 2.5 Pro / Gemini 2.5 Flash)
 // =============================================

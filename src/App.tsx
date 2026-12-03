@@ -55,7 +55,8 @@ import { ArchivedDeedRecord } from './types/subscription';
 import { ActiveDeedChatContext, AnalysisResult, DetailedDeedAnalysis, UserPartyRole } from './types/legal';
 import { generateSaudiLegalAnalysisFallback } from './utils/fallbackLegalAnalyzer';
 import { buildMemoContextFromAnalysis } from './utils/legalMemoTemplates';
-import { normalizeAnalysisResult, safeParseHttpJsonResponse } from './utils/deedNormalization';
+import { normalizeAnalysisResult } from './utils/deedNormalization';
+import { postApiJson } from './utils/apiClient';
 import { printJudicialDocument } from './utils/wordExport';
 
 export default function App() {
@@ -143,31 +144,47 @@ export default function App() {
     setLastPayload(payload);
 
     try {
-      const res = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const attempt = await postApiJson<{ success?: boolean; analysis?: any }>(
+        '/api/analyze',
+        payload
+      );
 
-      const parsedRes = await safeParseHttpJsonResponse(res);
-      const data = parsedRes.data;
-
-      if (!res.ok || !data?.success || !data?.analysis) {
-        throw new Error(parsedRes.friendlyError || 'تعذر استكمال التحليل القضائي');
+      if (attempt.ok && attempt.data?.success && attempt.data?.analysis) {
+        const normalized = normalizeAnalysisResult(attempt.data.analysis);
+        setAnalysis(normalized);
+        recordDeedAnalysisUsage().catch(() => {});
+        if (normalized.detailedDeed || normalized.deedVerdict) {
+          setActiveTab('deed');
+        } else {
+          setActiveTab('overview');
+        }
+        return;
       }
 
-      const normalized = normalizeAnalysisResult(data.analysis);
-      setAnalysis(normalized);
-      recordDeedAnalysisUsage().catch(() => {});
-      // If it's a deed, prioritize deed tab
-      if (normalized.detailedDeed || normalized.deedVerdict) {
-        setActiveTab('deed');
-      } else {
-        setActiveTab('overview');
+      const textToAnalyze =
+        payload.documentText ||
+        (payload.fileName ? `صك حكم قضائي: ${payload.fileName}` : 'صك حكم قضائي');
+      const fallbackAnalysis = generateSaudiLegalAnalysisFallback(
+        textToAnalyze,
+        payload.documentType || 'صك حكم قضائي',
+        payload.caseFocus
+      );
+      if (fallbackAnalysis) {
+        setAnalysis(fallbackAnalysis);
+        recordDeedAnalysisUsage().catch(() => {});
+        if (fallbackAnalysis.detailedDeed || fallbackAnalysis.deedVerdict) {
+          setActiveTab('deed');
+        } else {
+          setActiveTab('overview');
+        }
+        return;
       }
-      return;
-    } catch (err: any) {
-      console.warn('Backend /api/analyze unavailable or failed, using in-browser Saudi legal analyzer:', err);
+
+      setErrorMessage(
+        attempt.errorMessage ||
+          'تعذر إتمام التحليل حالياً. يمكنك الضغط على «إعادة المحاولة» لإعادة فحص الوثيقة.'
+      );
+    } catch {
       try {
         const textToAnalyze =
           payload.documentText ||
@@ -187,8 +204,8 @@ export default function App() {
           }
           return;
         }
-      } catch (fallbackErr) {
-        console.error('Client fallback failed:', fallbackErr);
+      } catch {
+        // handled below
       }
 
       setErrorMessage(

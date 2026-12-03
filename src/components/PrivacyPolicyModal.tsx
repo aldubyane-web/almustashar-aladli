@@ -11,6 +11,7 @@ import {
   ExternalLink,
   ArrowRight,
 } from 'lucide-react';
+import { getPublicAssetUrl } from '../utils/apiClient';
 
 interface PrivacyPolicyModalProps {
   isOpen: boolean;
@@ -265,7 +266,7 @@ export const PrivacyPolicyModal: React.FC<PrivacyPolicyModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-3.5 border-t border-slate-800 bg-slate-950/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <a
-            href="/privacy.html"
+            href={getPublicAssetUrl('privacy.html')}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors"

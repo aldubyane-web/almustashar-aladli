@@ -340,7 +340,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onOpenPrivacyPolicy }) => 
                 </button>
               ) : (
                 <a
-                  href="/privacy.html"
+                  href="./privacy.html"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-emerald-400 hover:text-emerald-300 font-bold underline underline-offset-4 transition-colors"

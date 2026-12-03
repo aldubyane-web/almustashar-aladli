@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { BookOpen, X, Search, Copy, CheckCircle2, Scale, Sparkles, Loader2 } from 'lucide-react';
 import { StatuteCategory } from '../types/legal';
+import { buildApiUrl, isBackendLikelyAvailable, postApiJson } from '../utils/apiClient';
+import { explainSaudiStatuteArticleInBrowser } from '../utils/clientDeedAnalyzer';
 
 interface StatutesDrawerProps {
   isOpen: boolean;
@@ -74,15 +76,21 @@ export const StatutesDrawer: React.FC<StatutesDrawerProps> = ({ isOpen, onClose 
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      fetch('/api/statutes')
-        .then((res) => res.json())
+    if (isOpen && isBackendLikelyAvailable()) {
+      fetch(buildApiUrl('/api/statutes'))
+        .then((res) => {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!res.ok || !ct.includes('application/json')) return null;
+          return res.json();
+        })
         .then((data) => {
-          if (data.success && data.statutes && data.statutes.length > 0) {
+          if (data?.success && Array.isArray(data.statutes) && data.statutes.length > 0) {
             setStatutes(data.statutes);
           }
         })
-        .catch((err) => console.log('Using default statutes:', err));
+        .catch(() => {
+          // Keep built-in Saudi statutes library cleanly
+        });
     }
   }, [isOpen]);
 
@@ -119,26 +127,31 @@ export const StatutesDrawer: React.FC<StatutesDrawerProps> = ({ isOpen, onClose 
     setLoadingKey(key);
     setExpandedKey(key);
     try {
-      const res = await fetch('/api/consult', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: `اشرح باختصار ودقة المادة (${articleNumber}) بعنوان "${title}" من ${currentStatute.name}، ونصها الحرفي: "${text}". بيّن: 1) المقصود النظامي، 2) أبرز التطبيقات العملية أمام المحاكم السعودية، 3) كيفية الاستناد إليها في الدفوع أو اللوائح الاعتراضية، دون اختلاق مواد غير واردة.`,
-        }),
+      const attempt = await postApiJson<{ success?: boolean; answer?: string }>('/api/consult', {
+        question: `اشرح باختصار ودقة المادة (${articleNumber}) بعنوان "${title}" من ${currentStatute.name}، ونصها الحرفي: "${text}". بيّن: 1) المقصود النظامي، 2) أبرز التطبيقات العملية أمام المحاكم السعودية، 3) كيفية الاستناد إليها في الدفوع أو اللوائح الاعتراضية، دون اختلاق مواد غير واردة.`,
       });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success && data?.answer) {
-        setExplanations((prev) => ({ ...prev, [key]: data.answer }));
+      if (attempt.ok && attempt.data?.success && attempt.data?.answer) {
+        setExplanations((prev) => ({ ...prev, [key]: attempt.data!.answer! }));
       } else {
         setExplanations((prev) => ({
           ...prev,
-          [key]: data?.error || 'تعذر توليد الشرح النظامي حالياً. يرجى المحاولة مجدداً.',
+          [key]: explainSaudiStatuteArticleInBrowser(
+            currentStatute.name,
+            articleNumber,
+            title,
+            text
+          ),
         }));
       }
     } catch {
       setExplanations((prev) => ({
         ...prev,
-        [key]: 'تعذر تحميل الشرح النظامي حالياً. يرجى المحاولة مجدداً.',
+        [key]: explainSaudiStatuteArticleInBrowser(
+          currentStatute.name,
+          articleNumber,
+          title,
+          text
+        ),
       }));
     } finally {
       setLoadingKey(null);

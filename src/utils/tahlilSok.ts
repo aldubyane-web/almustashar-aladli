@@ -1,52 +1,39 @@
-import { safeParseHttpJsonResponse } from './deedNormalization';
 import { UserPartyRole } from '../types/legal';
+import { postApiJson } from './apiClient';
+import { analyzeDeedTextToFormattedReport } from './clientDeedAnalyzer';
 
 /**
- * استدعاء تحليل نص الصك أو المحضر عبر المسار الخادمي الآمن (/api/tahlil-sok)
- * يعالج الاستجابة بأمان ويعيد رسالة خطأ واضحة ومفيدة عند أي تعذر فعلي.
+ * تحليل نص الصك أو المحضر:
+ * - يستخدم نقطة التحليل إذا كانت متاحة (بيئة الخادم أو VITE_API_BASE_URL).
+ * - يعمل مباشرة وبشكل كامل داخل المتصفح على GitHub Pages عند عدم توفر خادم خلفي،
+ *   مع الالتزام الحرفي بنص الصك وحساب مدد الاعتراض (30 يوماً / 10 أيام للمستعجل).
  */
 export async function tahlilSok(
   nasSok: string,
   userPartyRole: UserPartyRole = 'unspecified'
 ): Promise<string> {
-  if (!nasSok || !nasSok.trim()) {
+  const cleaned = (nasSok || '').trim();
+  if (!cleaned) {
     return '❌ خطأ: يرجى إدخال نص الصك أو المحضر للتحليل.';
   }
 
-  try {
-    const response = await fetch('/api/tahlil-sok', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ nasSok: nasSok.trim(), userPartyRole }),
-    });
+  const attempt = await postApiJson<{ success?: boolean; result?: unknown }>('/api/tahlil-sok', {
+    nasSok: cleaned,
+    userPartyRole,
+  });
 
-    const parsed = await safeParseHttpJsonResponse(response);
-    const data = parsed.data;
-
-    if (!response.ok || !data?.success) {
-      const msg = parsed.friendlyError || 'تعذر إتمام تحليل نص الصك حالياً. يرجى المحاولة مرة أخرى.';
-      return msg.startsWith('❌') ? msg : `❌ خطأ: ${msg}`;
-    }
-
+  if (attempt.ok && attempt.data?.success) {
     const resultText =
-      typeof data.result === 'string'
-        ? data.result.trim()
-        : data.result
-        ? JSON.stringify(data.result, null, 2)
-        : '';
-
-    if (!resultText) {
-      return '❌ خطأ: لم تصل نتيجة تحليل مكتملة من الخادم. يرجى المحاولة مرة أخرى.';
+      typeof attempt.data.result === 'string'
+        ? attempt.data.result.trim()
+        : attempt.data.result
+          ? JSON.stringify(attempt.data.result, null, 2)
+          : '';
+    if (resultText) {
+      return resultText;
     }
-
-    return resultText;
-  } catch (err: any) {
-    const message =
-      err?.name === 'AbortError'
-        ? 'انتهت مهلة الاتصال بالخادم. يرجى المحاولة مرة أخرى.'
-        : 'تعذر الاتصال بالخادم حالياً. يرجى التحقق من الاتصال بالإنترنت والمحاولة مرة أخرى.';
-    return `❌ خطأ: ${message}`;
   }
+
+  // Fallback directly to the in-browser literal Saudi deed analyzer (works 100% on GitHub Pages)
+  return analyzeDeedTextToFormattedReport(cleaned, userPartyRole);
 }

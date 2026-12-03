@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DetailedDeedAnalysis } from '../types/legal';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
+import { postApiJson } from '../utils/apiClient';
 
 interface AppealBriefModalProps {
   isOpen: boolean;
@@ -43,26 +44,18 @@ export const AppealBriefModal: React.FC<AppealBriefModalProps> = ({
   const handleGenerate = async () => {
     setIsGenerating(true);
     try {
-      try {
-        const response = await fetch('/api/generate-appeal-memorandum', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            detailedDeed: deed,
-            appellantRole,
-            focusDefects,
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.appealMemorandum) {
-            setAppealBriefText(data.appealMemorandum);
-            return;
-          }
+      const attempt = await postApiJson<{ success?: boolean; appealMemorandum?: string }>(
+        '/api/generate-appeal-memorandum',
+        {
+          detailedDeed: deed,
+          appellantRole,
+          focusDefects,
         }
-      } catch (netErr) {
-        console.warn('Network call to /api/generate-appeal-memorandum unavailable, generating client appeal brief:', netErr);
+      );
+
+      if (attempt.ok && attempt.data?.success && attempt.data?.appealMemorandum) {
+        setAppealBriefText(attempt.data.appealMemorandum);
+        return;
       }
 
       // High-precision local appellate brief generator

@@ -58,8 +58,13 @@ import {
 import {
   normalizeHighAccuracyDeedResult,
   safeExtractJsonObject,
-  safeParseHttpJsonResponse,
 } from '../utils/deedNormalization';
+import { postApiJson } from '../utils/apiClient';
+import {
+  analyzeDeedTextToStructuredResult,
+  expandDeedDetailsInBrowser,
+  extractTextFromPdfFileInBrowser,
+} from '../utils/clientDeedAnalyzer';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 export interface HighAccuracyDeedAnalysis {
@@ -358,6 +363,9 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
   const deedSessionIdRef = useRef<string>(`deed-${Date.now()}`);
 
   const {
+    isSubscribed,
+    remainingTrialAnalyses,
+    openSubscriptionModal,
     checkCanAnalyzeDeed,
     checkCanUseSubscriberFeature,
     recordDeedAnalysisUsage,
@@ -476,35 +484,48 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
 
       setAnalysisStageHint(1);
 
-      const response = await fetch('/api/analyze-judgment-deed', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      let rawResultPayload: any = null;
+      const attempt = await postApiJson<{ success?: boolean; result?: any; analysis?: any }>(
+        '/api/analyze-judgment-deed',
+        {
           fileBase64: base64,
           mimeType,
           fileName: file.name,
           userPartyRole: activeRole,
-        }),
-      });
+        }
+      );
 
-      const parsedResponse = await safeParseHttpJsonResponse(response);
-      const data = parsedResponse.data;
-
-      if (!response.ok || !data?.success) {
-        throw new Error(parsedResponse.friendlyError);
+      if (attempt.ok && attempt.data?.success) {
+        rawResultPayload = attempt.data?.result ?? attempt.data?.analysis ?? null;
+        if (typeof rawResultPayload === 'string') {
+          rawResultPayload = safeExtractJsonObject(rawResultPayload);
+        }
+      } else if (!attempt.backendUnavailable && attempt.errorMessage) {
+        throw new Error(attempt.errorMessage);
       }
 
-      let rawResultPayload: any = data?.result ?? data?.analysis ?? null;
-      if (typeof rawResultPayload === 'string') {
-        rawResultPayload = safeExtractJsonObject(rawResultPayload);
-      }
-
+      // Seamless direct in-browser PDF extraction & literal Saudi deed analyzer (works 100% on GitHub Pages)
       if (!rawResultPayload || typeof rawResultPayload !== 'object') {
-        throw new Error(
-          'لم تكتمل قراءة بيانات الصك حالياً. يرجى الضغط على «إعادة المحاولة»، أو تجربة خيار «لصق نص الصك».'
-        );
+        if (mimeType === 'application/pdf') {
+          const extractedPdf = await extractTextFromPdfFileInBrowser(file);
+          if (extractedPdf.totalPages > 0) {
+            setEstimatedTotalPages(extractedPdf.totalPages);
+          }
+          if (extractedPdf.text && extractedPdf.text.length >= 25) {
+            rawResultPayload = analyzeDeedTextToStructuredResult(extractedPdf.text, {
+              userPartyRole: activeRole,
+              fileName: file.name,
+            });
+          } else {
+            throw new Error(
+              'الملف المرفوع يبدو صورة ممسوحة ضوئياً بدون طبقة نصية مقروءة. يُرجى رفع ملف PDF الإلكتروني الأصلي الصادر من منصة ناجز، أو استخدام خيار «لصق نص الصك» مباشرة (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
+            );
+          }
+        } else {
+          throw new Error(
+            'لقراءة الصكوك المصوّرة مباشرة بدون فقدان للدقة، يُرجى رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو نسخ ولصق نص الصك عبر خيار «لصق نص الصك» (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
+          );
+        }
       }
 
       const safeResult = normalizeHighAccuracyDeedResult(rawResultPayload, {
@@ -546,9 +567,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
       }).catch(() => {});
     } catch (err: any) {
       const msg =
-        err instanceof TypeError
-          ? 'تعذر إتمام الاتصال حالياً. يرجى التحقق من اتصال الإنترنت ثم الضغط على «إعادة المحاولة».'
-          : err?.message || 'حدث خطأ غير متوقع أثناء تحليل صك الحكم. يرجى المحاولة مرة أخرى.';
+        err?.message || 'حدث خطأ غير متوقع أثناء تحليل صك الحكم. يرجى المحاولة مرة أخرى.';
       setErrorMessage(msg);
     } finally {
       setIsLoading(false);
@@ -708,28 +727,32 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setIsExpandingPostDeadline(true);
     setExpansionError(null);
     try {
-      const response = await fetch('/api/expand-deed-details', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const attempt = await postApiJson<{ success?: boolean; ملاحظات_بعد_فوات_المدة?: PostDeadlineAdvisory }>(
+        '/api/expand-deed-details',
+        {
           deedResult: result,
           mode: 'post_deadline_deep',
           userPartyRole: analyzedPartyRole,
-        }),
-      });
-      const parsed = await safeParseHttpJsonResponse(response);
-      if (!response.ok || !parsed.data?.success || !parsed.data?.ملاحظات_بعد_فوات_المدة) {
-        throw new Error(parsed.friendlyError || 'تعذر إجراء الفحص التفصيلي للحالات السبع حالياً.');
-      }
-      setResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              ملاحظات_بعد_فوات_المدة: parsed.data.ملاحظات_بعد_فوات_المدة,
-            }
-          : prev
+        }
       );
-      setIsPostDeadlineExpanded(true);
+
+      const expandedAdvisory =
+        attempt.ok && attempt.data?.success && attempt.data?.ملاحظات_بعد_فوات_المدة
+          ? attempt.data.ملاحظات_بعد_فوات_المدة
+          : expandDeedDetailsInBrowser(result, 'post_deadline_deep', analyzedPartyRole)
+              .ملاحظات_بعد_فوات_المدة;
+
+      if (expandedAdvisory) {
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                ملاحظات_بعد_فوات_المدة: expandedAdvisory,
+              }
+            : prev
+        );
+        setIsPostDeadlineExpanded(true);
+      }
     } catch (err: any) {
       setExpansionError(
         err?.message || 'تعذر إجراء الفحص التفصيلي حالياً. يرجى المحاولة مرة أخرى.'
@@ -744,33 +767,49 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setIsExpandingReasoning(true);
     setExpansionError(null);
     try {
-      const response = await fetch('/api/expand-deed-details', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          deedResult: result,
-          mode: 'reasoning_deep',
-          userPartyRole: analyzedPartyRole,
-        }),
+      const attempt = await postApiJson<{
+        success?: boolean;
+        تحليل_التسبيب_القضائي?: any;
+        التوصيات_العملية_بالاولوية?: PrioritizedRecommendation[];
+      }>('/api/expand-deed-details', {
+        deedResult: result,
+        mode: 'reasoning_deep',
+        userPartyRole: analyzedPartyRole,
       });
-      const parsed = await safeParseHttpJsonResponse(response);
-      if (!response.ok || !parsed.data?.success || !parsed.data?.تحليل_التسبيب_القضائي) {
-        throw new Error(parsed.friendlyError || 'تعذر توسيع تحليل التسبيب القضائي حالياً.');
+
+      const localExpanded =
+        !attempt.ok || !attempt.data?.success || !attempt.data?.تحليل_التسبيب_القضائي
+          ? expandDeedDetailsInBrowser(result, 'reasoning_deep', analyzedPartyRole)
+          : null;
+
+      const nextReasoning =
+        attempt.ok && attempt.data?.success && attempt.data?.تحليل_التسبيب_القضائي
+          ? attempt.data.تحليل_التسبيب_القضائي
+          : localExpanded?.تحليل_التسبيب_القضائي;
+
+      const nextRecs =
+        attempt.ok &&
+        attempt.data?.success &&
+        Array.isArray(attempt.data?.التوصيات_العملية_بالاولوية) &&
+        attempt.data.التوصيات_العملية_بالاولوية.length > 0
+          ? attempt.data.التوصيات_العملية_بالاولوية
+          : localExpanded?.التوصيات_العملية_بالاولوية;
+
+      if (nextReasoning) {
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                تحليل_التسبيب_القضائي: nextReasoning,
+                التوصيات_العملية_بالاولوية:
+                  Array.isArray(nextRecs) && nextRecs.length > 0
+                    ? nextRecs
+                    : prev.التوصيات_العملية_بالاولوية,
+              }
+            : prev
+        );
+        setIsReasoningExpanded(true);
       }
-      setResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              تحليل_التسبيب_القضائي: parsed.data.تحليل_التسبيب_القضائي,
-              التوصيات_العملية_بالاولوية:
-                Array.isArray(parsed.data.التوصيات_العملية_بالاولوية) &&
-                parsed.data.التوصيات_العملية_بالاولوية.length > 0
-                  ? parsed.data.التوصيات_العملية_بالاولوية
-                  : prev.التوصيات_العملية_بالاولوية,
-            }
-          : prev
-      );
-      setIsReasoningExpanded(true);
     } catch (err: any) {
       setExpansionError(
         err?.message || 'تعذر توسيع تحليل التسبيب حالياً. يرجى المحاولة مرة أخرى.'
@@ -1046,7 +1085,10 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (!checkCanAnalyzeDeed()) return;
+              fileInputRef.current?.click();
+            }}
             className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-700 to-blue-600 hover:from-blue-600 hover:to-blue-500 text-white text-sm font-bold shadow-lg shadow-blue-950/50 transition-all cursor-pointer"
           >
             <FileUp className="w-4 h-4" />
@@ -1087,7 +1129,10 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
           <div className="flex items-center justify-between flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => pdfQuickInputRef.current?.click()}
+              onClick={() => {
+                if (!checkCanAnalyzeDeed()) return;
+                pdfQuickInputRef.current?.click();
+              }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-600 text-white text-xs sm:text-sm font-bold shadow-md transition-colors cursor-pointer"
             >
               <FileUp className="w-4 h-4 text-blue-200" />
@@ -1178,6 +1223,24 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
           <div className="text-xs sm:text-sm text-slate-100 leading-loose whitespace-pre-line bg-slate-950/70 border border-slate-800 rounded-xl p-5">
             {textAnalysisResult}
           </div>
+
+          {!isSubscribed && remainingTrialAnalyses === 0 && (
+            <div className="p-4 rounded-xl bg-gradient-to-l from-amber-950/40 via-slate-950 to-emerald-950/40 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-amber-100 leading-relaxed">
+                <strong className="text-amber-300 block mb-0.5">
+                  انتهت تجربتك المجانية الواحدة في قسم «تحليل صك الحكم»
+                </strong>
+                اشترك الآن في الباقة الشهرية (180 ريال / شهرياً) أو الباقة السنوية (460 ريال / سنوياً — توفير 79%) لتحليل صكوك غير محدودة وفتح صياغة المذكرات والاستشارة المباشرة وحفظ أرشيفك الخاص.
+              </div>
+              <button
+                type="button"
+                onClick={() => openSubscriptionModal()}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shrink-0 transition-colors cursor-pointer"
+              >
+                عرض باقات الاشتراك
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -1229,6 +1292,24 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
       {/* Results View (3 Tabs) */}
       {!isLoading && result && (
         <div className="space-y-6">
+          {!isSubscribed && remainingTrialAnalyses === 0 && (
+            <div className="p-4 rounded-2xl bg-gradient-to-l from-amber-950/40 via-slate-900 to-emerald-950/40 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+              <div className="text-xs text-amber-100 leading-relaxed">
+                <strong className="text-amber-300 block mb-0.5">
+                  استهلكت تجربتك المجانية الواحدة في قسم «تحليل صك الحكم»
+                </strong>
+                للمتابعة بتحليل صكوك إضافية وفتح صياغة المذكرات والاستشارة المباشرة وحفظ الأرشيف، اختر الباقة الشهرية (180 ريال / شهرياً) أو الباقة السنوية (460 ريال / سنوياً — توفير 79%).
+              </div>
+              <button
+                type="button"
+                onClick={() => openSubscriptionModal()}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shrink-0 transition-colors cursor-pointer"
+              >
+                اشترك الآن
+              </button>
+            </div>
+          )}
+
           {/* Top Action Toolbar */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
             <div className="flex items-center gap-2.5">

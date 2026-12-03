@@ -440,7 +440,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
                     </button>
                   ) : (
                     <a
-                      href="/privacy.html"
+                      href="./privacy.html"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-emerald-400 hover:text-emerald-300 font-bold underline underline-offset-4 transition-colors"
@@ -935,7 +935,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             </button>
           ) : (
             <a
-              href="/privacy.html"
+              href="./privacy.html"
               target="_blank"
               rel="noopener noreferrer"
               className="text-emerald-400 hover:text-emerald-300 font-semibold underline underline-offset-4 transition-colors"

@@ -37,8 +37,8 @@ import {
   MEMO_MISSING_PLACEHOLDER,
 } from '../utils/legalMemoTemplates';
 import { SEVEN_RECONSIDERATION_GROUNDS } from '../utils/saudiDeadlineChecker';
-import { safeParseHttpJsonResponse } from '../utils/deedNormalization';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
+import { postApiJson } from '../utils/apiClient';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 interface LegalMemorandaStudioProps {
@@ -194,10 +194,9 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
     };
 
     try {
-      const res = await fetch('/api/draft-legal-memo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const attempt = await postApiJson<{ success?: boolean; result?: DraftedMemorandumResult }>(
+        '/api/draft-legal-memo',
+        {
           memoTypeId: targetType,
           context: effectiveContext,
           userPartyRole: partyRole,
@@ -207,21 +206,31 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
             targetType === 'reconsideration_petition' ? reconsiderationReasonInput.trim() : '',
           knowledgeDateInput:
             targetType === 'reconsideration_petition' ? knowledgeDateInput.trim() : '',
-        }),
-      });
+        }
+      );
 
-      const parsed = await safeParseHttpJsonResponse(res);
-      const data = parsed.data;
-      if (res.ok && data?.success && data?.result?.draftText) {
-        setDraftResult(data.result);
-        setEditableText(data.result.draftText);
-        persistDraft(data.result.memoTitle || currentOption.title, data.result.draftText);
+      if (attempt.ok && attempt.data?.success && attempt.data?.result?.draftText) {
+        setDraftResult(attempt.data.result);
+        setEditableText(attempt.data.result.draftText);
+        persistDraft(attempt.data.result.memoTitle || currentOption.title, attempt.data.result.draftText);
         return;
       }
 
-      throw new Error(parsed.friendlyError || 'تعذر إتمام صياغة المذكرة حالياً');
-    } catch (err: any) {
-      console.warn('Drafting API unavailable, using fallback template:', err);
+      const fallback = generateZeroHallucinationFallbackMemo({
+        memoTypeId: targetType,
+        context: effectiveContext,
+        userPartyRole: partyRole,
+        clientRole: clientRole.trim(),
+        userNotes: userNotes.trim(),
+        reconsiderationReasonInput:
+          targetType === 'reconsideration_petition' ? reconsiderationReasonInput.trim() : '',
+        knowledgeDateInput:
+          targetType === 'reconsideration_petition' ? knowledgeDateInput.trim() : '',
+      });
+      setDraftResult(fallback);
+      setEditableText(fallback.draftText);
+      persistDraft(fallback.memoTitle || currentOption.title, fallback.draftText);
+    } catch {
       const fallback = generateZeroHallucinationFallbackMemo({
         memoTypeId: targetType,
         context: effectiveContext,

@@ -19,11 +19,11 @@ import {
   Users,
 } from 'lucide-react';
 import { ActiveDeedChatContext, AnalysisResult, UserPartyRole } from '../types/legal';
-import { generateIntelligentJudicialAdvisorReply } from '../utils/fallbackLegalAnalyzer';
 import { getUserPartyRoleLabel } from '../utils/legalMemoTemplates';
-import { safeParseHttpJsonResponse } from '../utils/deedNormalization';
 import { MISSING_DATA_PLACEHOLDER } from '../utils/saudiDeadlineChecker';
 import { printJudicialDocument } from '../utils/wordExport';
+import { postApiJson } from '../utils/apiClient';
+import { buildDeedAwareChatReply } from '../utils/clientDeedAnalyzer';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 interface JudicialConsultantChatProps {
@@ -290,30 +290,6 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
           }
         : undefined;
 
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: conversationHistory,
-          roleId: selectedRole,
-          modelChoice,
-          userPartyRole: activePartyRole,
-          deedContext: effectiveDeedContext,
-          caseContext: analysis
-            ? {
-                summary: analysis.caseSummary,
-                caseNumber: analysis.caseNumber,
-                parties: analysis.parties,
-                proceduralLegality: analysis.proceduralLegality,
-                charges: analysis.chargesAndStatutes,
-                evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
-                discrepancies: analysis.testimonyComparison,
-                userPartyRole: activePartyRole,
-              }
-            : undefined,
-        }),
-      });
-
       const persistConversation = (updatedMessages: ChatMessage[], replyText: string) => {
         if (!user || !user.emailVerified) return;
         const firstUserMsg = updatedMessages.find((m) => m.role === 'user')?.text || text;
@@ -346,27 +322,13 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
           .catch(() => {});
       };
 
-      const parsed = await safeParseHttpJsonResponse(res);
-      const data = parsed.data;
-      if (res.ok && data?.success && data?.reply) {
-        const replyMsg: ChatMessage = {
-          id: (Date.now() + 1).toString(),
-          role: 'model',
-          text: data.reply,
-          time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
-          roleId: selectedRole,
-        };
-        const updatedMessages = [...newHistory, replyMsg];
-        setMessages(updatedMessages);
-        persistConversation(updatedMessages, data.reply);
-      } else {
-        throw new Error(parsed.friendlyError || 'تعذر استلام الرد من المستشار حالياً');
-      }
-    } catch {
-      const fallbackReply = generateIntelligentJudicialAdvisorReply(
-        text,
-        selectedRole,
-        analysis
+      const attempt = await postApiJson<{ success?: boolean; reply?: string }>('/api/chat', {
+        messages: conversationHistory,
+        roleId: selectedRole,
+        modelChoice,
+        userPartyRole: activePartyRole,
+        deedContext: effectiveDeedContext,
+        caseContext: analysis
           ? {
               summary: analysis.caseSummary,
               caseNumber: analysis.caseNumber,
@@ -375,10 +337,40 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
               charges: analysis.chargesAndStatutes,
               evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
               discrepancies: analysis.testimonyComparison,
-              isUrgent: analysis.detailedDeed?.appealDeadline?.isUrgent,
+              userPartyRole: activePartyRole,
             }
-          : deedContext?.structuredAnalysis
-      );
+          : undefined,
+      });
+
+      const finalReplyText =
+        attempt.ok && attempt.data?.success && attempt.data?.reply
+          ? attempt.data.reply
+          : buildDeedAwareChatReply({
+              query: text,
+              roleId: selectedRole,
+              userPartyRole: activePartyRole,
+              deedContext: effectiveDeedContext,
+              analysis,
+            });
+
+      const replyMsg: ChatMessage = {
+        id: (Date.now() + 1).toString(),
+        role: 'model',
+        text: finalReplyText,
+        time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        roleId: selectedRole,
+      };
+      const updatedMessages = [...newHistory, replyMsg];
+      setMessages(updatedMessages);
+      persistConversation(updatedMessages, finalReplyText);
+    } catch {
+      const fallbackReply = buildDeedAwareChatReply({
+        query: text,
+        roleId: selectedRole,
+        userPartyRole: activePartyRole,
+        deedContext,
+        analysis,
+      });
 
       const fallbackMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),

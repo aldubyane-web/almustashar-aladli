@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { DetailedDeedAnalysis, AnalysisResult } from '../types/legal';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
+import { postApiJson } from '../utils/apiClient';
 
 interface DefendantAppealDrafterModalProps {
   isOpen: boolean;
@@ -140,22 +141,14 @@ ${mitigations.map((m, i) => `- ${m}`).join('\n')}
         `,
       };
 
-      try {
-        const response = await fetch('/api/generate-appeal-memorandum', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
+      const attempt = await postApiJson<{ success?: boolean; appealMemorandum?: string }>(
+        '/api/generate-appeal-memorandum',
+        payload
+      );
 
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.appealMemorandum) {
-            setAppealBriefText(data.appealMemorandum);
-            return;
-          }
-        }
-      } catch (networkErr) {
-        console.warn('Network call to /api/generate-appeal-memorandum unavailable, generating client brief:', networkErr);
+      if (attempt.ok && attempt.data?.success && attempt.data?.appealMemorandum) {
+        setAppealBriefText(attempt.data.appealMemorandum);
+        return;
       }
 
       // High-precision in-browser legal appeal brief generator
