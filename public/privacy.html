@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>سياسة الخصوصية وشروط الاستخدام — المستشار العدلي الذكي</title>
+    <meta
+      name="description"
+      content="سياسة الخصوصية وشروط الاستخدام وبيانات المطور لتطبيق المستشار العدلي الذكي للأنظمة القضائية بالمملكة العربية السعودية — تطوير: أحمد الذبياني."
+    />
+    <meta name="theme-color" content="#020617" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #020617;
+        --surface: #0f172a;
+        --surface-soft: #0b1224;
+        --border: #1e293b;
+        --emerald: #10b981;
+        --emerald-dark: #047857;
+        --amber: #fbbf24;
+        --rose: #fb7185;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background-color: var(--bg);
+        color: var(--text);
+        font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, sans-serif;
+        line-height: 1.85;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: rgba(15, 23, 42, 0.92);
+        backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 16px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .brand-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--amber);
+        font-weight: 800;
+        font-size: 20px;
+        flex-shrink: 0;
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 800;
+        color: #ffffff;
+        line-height: 1.3;
+      }
+
+      .brand p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .back-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 9px 16px;
+        border-radius: 10px;
+        background: var(--emerald-dark);
+        color: #ffffff;
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 700;
+        transition: background 0.15s ease;
+      }
+
+      .back-btn:hover {
+        background: #059669;
+      }
+
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 28px 20px 48px;
+      }
+
+      .intro-card {
+        background: linear-gradient(270deg, rgba(6, 78, 59, 0.45), rgba(15, 23, 42, 0.95));
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        border-radius: 16px;
+        padding: 20px 22px;
+        margin-bottom: 20px;
+      }
+
+      .intro-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+      }
+
+      .intro-title {
+        font-size: 16px;
+        font-weight: 800;
+        color: #6ee7b7;
+        margin: 0;
+      }
+
+      .dev-badge {
+        font-size: 12px;
+        font-weight: 700;
+        color: #fcd34d;
+        background: rgba(251, 191, 36, 0.12);
+        border: 1px solid rgba(251, 191, 36, 0.35);
+        padding: 4px 12px;
+        border-radius: 8px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 20px 22px;
+        margin-bottom: 16px;
+      }
+
+      .card-amber {
+        background: rgba(120, 53, 15, 0.16);
+        border-color: rgba(217, 119, 6, 0.4);
+      }
+
+      .card-rose {
+        background: rgba(136, 19, 55, 0.16);
+        border-color: rgba(225, 29, 72, 0.4);
+      }
+
+      .card h2 {
+        margin: 0 0 10px;
+        font-size: 16px;
+        font-weight: 800;
+        color: #ffffff;
+      }
+
+      .card-amber h2 {
+        color: #fde68a;
+      }
+
+      .card-rose h2 {
+        color: #fecdd3;
+      }
+
+      .card p {
+        margin: 0 0 10px;
+        font-size: 14px;
+        color: #cbd5e1;
+      }
+
+      .card p:last-child {
+        margin-bottom: 0;
+      }
+
+      ul {
+        margin: 8px 0 0;
+        padding-right: 20px;
+        color: #cbd5e1;
+        font-size: 14px;
+      }
+
+      li {
+        margin-bottom: 8px;
+      }
+
+      li:last-child {
+        margin-bottom: 0;
+      }
+
+      strong {
+        color: #f8fafc;
+      }
+
+      .highlight-emerald {
+        color: #6ee7b7;
+      }
+
+      .highlight-amber {
+        color: #fde68a;
+      }
+
+      .dev-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin: 12px 0;
+      }
+
+      .dev-item {
+        background: var(--surface-soft);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+
+      .dev-item span {
+        display: block;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .dev-item strong {
+        display: block;
+        margin-top: 2px;
+        font-size: 14px;
+      }
+
+      footer {
+        border-top: 1px solid #0f172a;
+        padding: 24px 20px;
+        text-align: center;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      footer .dev-line {
+        color: #e2e8f0;
+        font-weight: 700;
+        margin-bottom: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">⚖</div>
+          <div>
+            <h1>سياسة الخصوصية وشروط الاستخدام</h1>
+            <p>تطبيق المستشار العدلي الذكي • تطوير: أحمد الذبياني</p>
+          </div>
+        </div>
+        <a href="/" class="back-btn">العودة إلى التطبيق</a>
+      </div>
+    </header>
+
+    <main>
+      <div class="intro-card">
+        <div class="intro-header">
+          <h2 class="intro-title">التزامنا بحماية خصوصيتك وسرية مستنداتك القضائية</h2>
+          <span class="dev-badge">تطوير: أحمد الذبياني</span>
+        </div>
+        <p style="margin: 0; font-size: 14px; color: #e2e8f0">
+          توضح هذه الصفحة سياسة الخصوصية وشروط الاستخدام الخاصة بتطبيق وموقع
+          <strong>«المستشار العدلي الذكي»</strong>، بما يشمل البيانات المجموعة، وآلية عزل البيانات
+          وسريتها، وإخلاء المسؤولية النظامي، وإمكانية حذف الحساب والبيانات نهائياً في أي وقت.
+        </p>
+      </div>
+
+      <section class="card">
+        <h2>أولاً: البيانات التي يتم جمعها</h2>
+        <p>
+          يجمع التطبيق الحد الأدنى اللازم فقط لتقديم الخدمات وإدارة حساب المشترك بشكل مستقل وآمن:
+        </p>
+        <ul>
+          <li>
+            <strong>بيانات الحساب:</strong> الاسم والبريد الإلكتروني المستخدمين عند إنشاء الحساب أو
+            الدخول السريع بحساب Google لتعريف حساب المشترك وحفظ أرشيفه الخاص.
+          </li>
+          <li>
+            <strong>النصوص والمستندات المرفوعة للتحليل:</strong> صكوك الأحكام والمحاضر والنصوص
+            والملفات والاستفسارات التي يرفعها المستخدم بغرض التحليل واستخراج المدد وصياغة المذكرات
+            والاستشارة التفاعلية.
+          </li>
+          <li>
+            <strong>حالة الاشتراك:</strong> نوع الباقة المفعّلة (الشهرية أو السنوية)، وتواريخ
+            البدء والتجديد أو الإلغاء،
+            <strong class="highlight-emerald">
+              دون تخزين أي بيانات للبطاقات البنكية أو وسائل الدفع
+            </strong>
+            داخل التطبيق؛ حيث تتم عمليات الدفع والفوترة عبر قنوات الدفع المعتمدة مثل متجر Google
+            Play.
+          </li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h2>ثانياً: عزل البيانات والسرية وعدم البيع لأي طرف ثالث</h2>
+        <ul>
+          <li>
+            تُحفظ بيانات ومستندات كل مشترك (الصكوك المحلّلة، والمذكرات المحفوظة، وسجل الاستشارات)
+            <strong>بمعزل تام داخل حسابه الخاص</strong> ووفق معرّف مستخدم مستقل، بحيث يستحيل
+            ظهور بيانات أي مشترك لدى مستخدم آخر.
+          </li>
+          <li>
+            تُعامل جميع الوثائق والنصوص المرفوعة بسرية تامة،
+            <strong class="highlight-emerald">
+              ولا يتم بيع بيانات المستخدمين أو تأجيرها أو مشاركتها مع أي طرف ثالث
+            </strong>
+            لأغراض تسويقية أو إعلانية.
+          </li>
+          <li>
+            عند قيام المشترك بـ «تسجيل الخروج»، يتم إنهاء الجلسة فوراً وإخفاء جميع بيانات الحساب عن
+            الشاشة.
+          </li>
+        </ul>
+      </section>
+
+      <section class="card card-amber">
+        <h2>ثالثاً: إخلاء المسؤولية وشروط الاستخدام</h2>
+        <ul>
+          <li>
+            إن جميع المخرجات والتحليلات والتوصيات ومسودات المذكرات واللوائح الصادرة من تطبيق
+            «المستشار العدلي الذكي» هي
+            <strong class="highlight-amber">
+              للتوضيح والمساعدة في الصياغة فقط، ولا تُعد استشارة قانونية رسمية تغني عن المحامي
+              المرخص
+            </strong>
+            أو الجهات القضائية المختصة.
+          </li>
+          <li>
+            يتحمل المستخدم وحده مسؤولية مراجعة وتدقيق جميع الوقائع والتواريخ والمدد النظامية
+            والصياغات قبل تقديمها للمحاكم أو منصة ناجز أو أي جهة رسمية.
+          </li>
+          <li>
+            يلتزم المستخدم باستخدام التطبيق للأغراض المشروعة فقط، وبعدم رفع محتوى مخالف للأنظمة أو
+            منتهك لحقوق الغير.
+          </li>
+        </ul>
+      </section>
+
+      <section class="card card-rose">
+        <h2>رابعاً: حذف الحساب وجميع البيانات نهائياً</h2>
+        <p>
+          يحق لكل مستخدم <strong>حذف حسابه وجميع بياناته نهائياً في أي وقت</strong> مباشرةً من
+          داخل صفحة <strong>«حسابي» ← تبويب «حذف الحساب»</strong> في التطبيق.
+        </p>
+        <p>
+          عند تأكيد الحذف، تتم إزالة الحساب وجميع الصكوك المحلّلة، والمذكرات المحفوظة، وسجل
+          الاستشارات المباشرة، وبيانات الاشتراك المرتبطة به بشكل نهائي لا يمكن استرجاعه.
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>خامساً: بيانات المطور والتحديثات</h2>
+        <div class="dev-grid">
+          <div class="dev-item">
+            <span>اسم التطبيق</span>
+            <strong>المستشار العدلي الذكي</strong>
+          </div>
+          <div class="dev-item">
+            <span>المطور</span>
+            <strong style="color: #fcd34d">تطوير: أحمد الذبياني</strong>
+          </div>
+        </div>
+        <p style="font-size: 13px; color: #94a3b8">
+          قد يتم تحديث سياسة الخصوصية وشروط الاستخدام عند الضرورة لمواكبة التحديثات التنظيمية أو
+          تطوير مزايا التطبيق، ويُتاح دائماً أحدث إصدار على هذه الصفحة وداخل التطبيق.
+        </p>
+      </section>
+    </main>
+
+    <footer>
+      <div class="dev-line">تطوير: أحمد الذبياني</div>
+      <div>المستشار العدلي الذكي • الأنظمة القضائية بالمملكة العربية السعودية</div>
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,372 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private subscriber profile and subscription entitlement state strictly isolated to the account owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated Firebase UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Subscriber display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Subscriber email address (private PII)."
+        },
+        "authProvider": {
+          "type": "string",
+          "enum": ["google", "email"],
+          "maxLength": 20,
+          "description": "Authentication provider used."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["active", "inactive", "cancelled"],
+          "maxLength": 20,
+          "description": "Current subscription status."
+        },
+        "subscriptionPlan": {
+          "type": "string",
+          "enum": ["none", "monthly", "annual"],
+          "maxLength": 20,
+          "description": "Active subscription tier (none, monthly 180 SAR, or annual 460 SAR)."
+        },
+        "subscriptionPriceSar": {
+          "type": "number",
+          "description": "Plan price in Saudi Riyals (0, 180, or 460)."
+        },
+        "billingChannel": {
+          "type": "string",
+          "enum": ["none", "web_direct", "google_play_twa"],
+          "maxLength": 30,
+          "description": "Billing channel ready for Google Play TWA billing integration."
+        },
+        "googlePlayProductId": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Google Play subscription SKU identifier."
+        },
+        "googlePlayPurchaseToken": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional Google Play purchase reference token."
+        },
+        "subscriptionStartDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Subscription start ISO date."
+        },
+        "subscriptionRenewalDate": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Next scheduled renewal ISO date."
+        },
+        "autoRenew": {
+          "type": "boolean",
+          "description": "Whether subscription auto-renews."
+        },
+        "trialAnalysesUsed": {
+          "type": "number",
+          "description": "Number of complimentary trial deed analyses used before subscribing."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of account creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile update."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "authProvider",
+        "subscriptionStatus",
+        "subscriptionPlan",
+        "subscriptionPriceSar",
+        "billingChannel",
+        "googlePlayProductId",
+        "googlePlayPurchaseToken",
+        "subscriptionStartDate",
+        "subscriptionRenewalDate",
+        "autoRenew",
+        "trialAnalysesUsed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArchivedDeed": {
+      "title": "ArchivedDeed",
+      "description": "Analyzed judgment deed or legal document archived privately under a subscriber account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID."
+        },
+        "sourceMode": {
+          "type": "string",
+          "enum": ["file", "text"],
+          "maxLength": 16,
+          "description": "Input source type."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Readable title of the archived deed."
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Original filename if uploaded."
+        },
+        "deedNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Verbatim deed number."
+        },
+        "caseNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Verbatim case number."
+        },
+        "courtName": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Verbatim court name."
+        },
+        "hijriDate": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Verbatim Hijri deed date."
+        },
+        "plaintiff": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Verbatim plaintiff name."
+        },
+        "defendant": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Verbatim defendant name."
+        },
+        "partyRole": {
+          "type": "string",
+          "enum": ["plaintiff", "defendant", "unspecified"],
+          "maxLength": 20,
+          "description": "Selected user party role for this deed."
+        },
+        "deadlineStatus": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Evaluated appeal deadline or finality status."
+        },
+        "isFinalOrExceeded": {
+          "type": "boolean",
+          "description": "Whether the 30/10-day deadline has passed or judgment is final."
+        },
+        "verbatimVerdict": {
+          "type": "string",
+          "maxLength": 12000,
+          "description": "Verbatim ruling text extracted from the deed."
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 30000,
+          "description": "Formatted legal analysis report text."
+        },
+        "deedFullText": {
+          "type": "string",
+          "maxLength": 45000,
+          "description": "Full literal deed text or extracted text for reopening consultations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "userId",
+        "sourceMode",
+        "title",
+        "fileName",
+        "deedNumber",
+        "caseNumber",
+        "courtName",
+        "hijriDate",
+        "plaintiff",
+        "defendant",
+        "partyRole",
+        "deadlineStatus",
+        "isFinalOrExceeded",
+        "verbatimVerdict",
+        "summaryText",
+        "deedFullText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArchivedMemorandum": {
+      "title": "ArchivedMemorandum",
+      "description": "Legal memorandum or brief drafted and archived privately under a subscriber account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID."
+        },
+        "memoTypeId": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Memorandum template category ID."
+        },
+        "memoTitle": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Memorandum display title."
+        },
+        "deedNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Associated deed or case number."
+        },
+        "partyRole": {
+          "type": "string",
+          "enum": ["plaintiff", "defendant", "unspecified"],
+          "maxLength": 20,
+          "description": "Selected user party role."
+        },
+        "draftText": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Full drafted memorandum text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "userId",
+        "memoTypeId",
+        "memoTitle",
+        "deedNumber",
+        "partyRole",
+        "draftText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArchivedConsultation": {
+      "title": "ArchivedConsultation",
+      "description": "Interactive judicial consultation transcript archived privately under a subscriber account.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Consultation title."
+        },
+        "deedNumber": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Associated deed number."
+        },
+        "partyRole": {
+          "type": "string",
+          "enum": ["plaintiff", "defendant", "unspecified"],
+          "maxLength": 20,
+          "description": "Selected party role during consultation."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Short excerpt of the latest exchange."
+        },
+        "messageCount": {
+          "type": "number",
+          "description": "Total number of messages in the consultation."
+        },
+        "transcriptText": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Full consultation transcript."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "deedNumber",
+        "partyRole",
+        "lastMessagePreview",
+        "messageCount",
+        "transcriptText",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private subscriber profile and subscription state isolated by userId."
+    },
+    "/users/{userId}/deeds/{deedId}": {
+      "schema": { "$ref": "#/entities/ArchivedDeed" },
+      "description": "Private archive of analyzed deeds scoped strictly to the owning userId."
+    },
+    "/users/{userId}/memoranda/{memoId}": {
+      "schema": { "$ref": "#/entities/ArchivedMemorandum" },
+      "description": "Private archive of drafted legal memoranda scoped strictly to the owning userId."
+    },
+    "/users/{userId}/consultations/{consultationId}": {
+      "schema": { "$ref": "#/entities/ArchivedConsultation" },
+      "description": "Private archive of judicial consultation transcripts scoped strictly to the owning userId."
+    }
+  }
+}

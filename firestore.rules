@@ -1,0 +1,353 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // 3. Entity Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'displayName',
+        'email',
+        'authProvider',
+        'subscriptionStatus',
+        'subscriptionPlan',
+        'subscriptionPriceSar',
+        'billingChannel',
+        'googlePlayProductId',
+        'googlePlayPurchaseToken',
+        'subscriptionStartDate',
+        'subscriptionRenewalDate',
+        'autoRenew',
+        'trialAnalysesUsed',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId',
+        'displayName',
+        'email',
+        'authProvider',
+        'subscriptionStatus',
+        'subscriptionPlan',
+        'subscriptionPriceSar',
+        'billingChannel',
+        'googlePlayProductId',
+        'googlePlayPurchaseToken',
+        'subscriptionStartDate',
+        'subscriptionRenewalDate',
+        'autoRenew',
+        'trialAnalysesUsed',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == userId
+      && data.userId == request.auth.uid
+      && data.displayName is string && data.displayName.size() <= 120
+      && data.email is string && data.email.size() <= 160
+      && data.authProvider is string && data.authProvider.size() <= 20
+      && data.authProvider in ['google', 'email']
+      && data.subscriptionStatus is string && data.subscriptionStatus.size() <= 20
+      && data.subscriptionStatus in ['active', 'inactive', 'cancelled']
+      && data.subscriptionPlan is string && data.subscriptionPlan.size() <= 20
+      && data.subscriptionPlan in ['none', 'monthly', 'annual']
+      && data.subscriptionPriceSar is number
+      && (
+        (data.subscriptionPlan == 'none' && data.subscriptionPriceSar == 0) ||
+        (data.subscriptionPlan == 'monthly' && data.subscriptionPriceSar == 180) ||
+        (data.subscriptionPlan == 'annual' && data.subscriptionPriceSar == 460)
+      )
+      && (data.subscriptionStatus != 'active' || data.subscriptionPlan in ['monthly', 'annual'])
+      && data.billingChannel is string && data.billingChannel.size() <= 30
+      && data.billingChannel in ['none', 'web_direct', 'google_play_twa']
+      && data.googlePlayProductId is string && data.googlePlayProductId.size() <= 80
+      && data.googlePlayPurchaseToken is string && data.googlePlayPurchaseToken.size() <= 256
+      && data.subscriptionStartDate is string && data.subscriptionStartDate.size() <= 40
+      && data.subscriptionRenewalDate is string && data.subscriptionRenewalDate.size() <= 40
+      && data.autoRenew is bool
+      && data.trialAnalysesUsed is number && data.trialAnalysesUsed >= 0 && data.trialAnalysesUsed <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidArchivedDeed(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'sourceMode',
+        'title',
+        'fileName',
+        'deedNumber',
+        'caseNumber',
+        'courtName',
+        'hijriDate',
+        'plaintiff',
+        'defendant',
+        'partyRole',
+        'deadlineStatus',
+        'isFinalOrExceeded',
+        'verbatimVerdict',
+        'summaryText',
+        'deedFullText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId',
+        'sourceMode',
+        'title',
+        'fileName',
+        'deedNumber',
+        'caseNumber',
+        'courtName',
+        'hijriDate',
+        'plaintiff',
+        'defendant',
+        'partyRole',
+        'deadlineStatus',
+        'isFinalOrExceeded',
+        'verbatimVerdict',
+        'summaryText',
+        'deedFullText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == userId
+      && data.userId == request.auth.uid
+      && data.sourceMode is string && data.sourceMode.size() <= 16
+      && data.sourceMode in ['file', 'text']
+      && data.title is string && data.title.size() <= 200
+      && data.fileName is string && data.fileName.size() <= 200
+      && data.deedNumber is string && data.deedNumber.size() <= 80
+      && data.caseNumber is string && data.caseNumber.size() <= 80
+      && data.courtName is string && data.courtName.size() <= 160
+      && data.hijriDate is string && data.hijriDate.size() <= 60
+      && data.plaintiff is string && data.plaintiff.size() <= 160
+      && data.defendant is string && data.defendant.size() <= 160
+      && data.partyRole is string && data.partyRole.size() <= 20
+      && data.partyRole in ['plaintiff', 'defendant', 'unspecified']
+      && data.deadlineStatus is string && data.deadlineStatus.size() <= 120
+      && data.isFinalOrExceeded is bool
+      && data.verbatimVerdict is string && data.verbatimVerdict.size() <= 12000
+      && data.summaryText is string && data.summaryText.size() <= 30000
+      && data.deedFullText is string && data.deedFullText.size() <= 45000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidArchivedMemorandum(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'memoTypeId',
+        'memoTitle',
+        'deedNumber',
+        'partyRole',
+        'draftText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId',
+        'memoTypeId',
+        'memoTitle',
+        'deedNumber',
+        'partyRole',
+        'draftText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == userId
+      && data.userId == request.auth.uid
+      && data.memoTypeId is string && data.memoTypeId.size() <= 60
+      && data.memoTitle is string && data.memoTitle.size() <= 200
+      && data.deedNumber is string && data.deedNumber.size() <= 80
+      && data.partyRole is string && data.partyRole.size() <= 20
+      && data.partyRole in ['plaintiff', 'defendant', 'unspecified']
+      && data.draftText is string && data.draftText.size() <= 60000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidArchivedConsultation(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'title',
+        'deedNumber',
+        'partyRole',
+        'lastMessagePreview',
+        'messageCount',
+        'transcriptText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId',
+        'title',
+        'deedNumber',
+        'partyRole',
+        'lastMessagePreview',
+        'messageCount',
+        'transcriptText',
+        'createdAt',
+        'updatedAt'
+      ])
+      && isValidId(data.userId)
+      && data.userId == userId
+      && data.userId == request.auth.uid
+      && data.title is string && data.title.size() <= 200
+      && data.deedNumber is string && data.deedNumber.size() <= 80
+      && data.partyRole is string && data.partyRole.size() <= 20
+      && data.partyRole in ['plaintiff', 'defendant', 'unspecified']
+      && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500
+      && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 5000
+      && data.transcriptText is string && data.transcriptText.size() <= 60000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // 4. Users Collection — Strictly Private PII & Subscription Entitlements
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update display name or profile metadata
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']) ||
+          // Action 2: Increment complimentary trial usage counter
+          incoming().diff(existing()).affectedKeys().hasOnly(['trialAnalysesUsed', 'updatedAt']) ||
+          // Action 3: Activate, switch, or cancel subscription plan
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'subscriptionStatus',
+            'subscriptionPlan',
+            'subscriptionPriceSar',
+            'billingChannel',
+            'googlePlayProductId',
+            'googlePlayPurchaseToken',
+            'subscriptionStartDate',
+            'subscriptionRenewalDate',
+            'autoRenew',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Subcollection: Archived Judgment Deeds (Master Gate + Owner Isolation)
+      match /deeds/{deedId} {
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(deedId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deedId)
+          && isValidArchivedDeed(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deedId)
+          && isValidArchivedDeed(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'partyRole', 'summaryText', 'updatedAt'])
+          && userDocExists(userId);
+        allow delete: if isValidId(userId) && isValidId(deedId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+      }
+
+      // Subcollection: Archived Legal Memoranda (Master Gate + Owner Isolation)
+      match /memoranda/{memoId} {
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(memoId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoId)
+          && isValidArchivedMemorandum(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoId)
+          && isValidArchivedMemorandum(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['memoTitle', 'draftText', 'partyRole', 'updatedAt'])
+          && userDocExists(userId);
+        allow delete: if isValidId(userId) && isValidId(memoId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+      }
+
+      // Subcollection: Archived Consultations (Master Gate + Owner Isolation)
+      match /consultations/{consultationId} {
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(consultationId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(consultationId)
+          && isValidArchivedConsultation(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(consultationId)
+          && isValidArchivedConsultation(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'partyRole', 'lastMessagePreview', 'messageCount', 'transcriptText', 'updatedAt'])
+          && userDocExists(userId);
+        allow delete: if isValidId(userId) && isValidId(consultationId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+      }
+    }
+  }
+}
