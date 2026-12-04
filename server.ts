@@ -31,12 +31,30 @@ async function startServer() {
   app.post('/api/gemini/analyze-deed', async (req, res) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const pageImages = Array.isArray(body.pageImages)
+        ? body.pageImages
+            .slice(0, 8)
+            .filter(
+              (img: any) =>
+                img &&
+                typeof img === 'object' &&
+                typeof img.base64 === 'string' &&
+                img.base64.length >= 100
+            )
+            .map((img: any, idx: number) => ({
+              base64: img.base64,
+              mimeType: typeof img.mimeType === 'string' ? img.mimeType : 'image/jpeg',
+              pageNumber: typeof img.pageNumber === 'number' ? img.pageNumber : idx + 1,
+            }))
+        : undefined;
+
       const outcome = await analyzeDeedOnServer({
         fileBase64: typeof body.fileBase64 === 'string' ? body.fileBase64 : undefined,
         mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
         fileName: typeof body.fileName === 'string' ? body.fileName.slice(0, 260) : undefined,
         documentText: typeof body.documentText === 'string' ? body.documentText.slice(0, 120000) : undefined,
         userPartyRole: typeof body.userPartyRole === 'string' ? body.userPartyRole : undefined,
+        pageImages,
       });
       res.json(outcome);
     } catch {

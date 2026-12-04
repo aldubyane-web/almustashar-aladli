@@ -68,6 +68,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
     user,
     profile,
     isSubscribed,
+    remainingTrialAnalyses,
     isEmailUnverified,
     archivedDeeds,
     archivedMemoranda,
@@ -558,7 +559,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
           )}
 
           {/* TAB 3: PERSONAL ISOLATED ARCHIVE */}
-          {activeTab === 'archive' && !isSubscribed && (
+          {activeTab === 'archive' && !isSubscribed && Number.isFinite(remainingTrialAnalyses) && (
             <div className="p-6 rounded-2xl bg-amber-950/25 border border-amber-600/40 text-center space-y-3.5">
               <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-300 mx-auto">
                 <Crown className="w-6 h-6" />
@@ -582,7 +583,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({
             </div>
           )}
 
-          {activeTab === 'archive' && isSubscribed && (
+          {activeTab === 'archive' && (isSubscribed || !Number.isFinite(remainingTrialAnalyses)) && (
             <div className="space-y-4">
               <div className="flex items-center gap-2 flex-wrap">
                 <button

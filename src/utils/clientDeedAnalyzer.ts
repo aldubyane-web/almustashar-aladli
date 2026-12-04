@@ -11,6 +11,7 @@ import {
   evaluateSaudiAppealDeadline,
   getTodaySaudiDates,
   MISSING_DATA_PLACEHOLDER,
+  normalizeArabicDigits,
   SEVEN_RECONSIDERATION_GROUNDS,
 } from './saudiDeadlineChecker';
 import { getUserPartyRoleLabel } from './legalMemoTemplates';
@@ -30,6 +31,191 @@ function ensureStaticPdfJsModule() {
   }
 }
 
+export interface PdfExtractionOutcome {
+  text: string;
+  totalPages: number;
+  isGarbled: boolean;
+  arabicWordCount: number;
+  judicialAnchorCount: number;
+  qualityReason?: string;
+}
+
+export interface RenderedPdfPageImage {
+  base64: string;
+  mimeType: 'image/jpeg';
+  pageNumber: number;
+}
+
+const SAUDI_JUDICIAL_ANCHORS = [
+  'المحكمة',
+  'الدائرة',
+  'الصك',
+  'القضية',
+  'تاريخ',
+  'المدعي',
+  'المدعى',
+  'حكمت',
+  'الوقائع',
+  'الأسباب',
+  'العدل',
+  'المملكة',
+  'ناجز',
+  'الحكم',
+  'المنطوق',
+  'الهوية',
+  'الاستئناف',
+  'الجزائية',
+  'التجارية',
+  'العمالية',
+  'العامة',
+  'الأحوال',
+  'التنفيذ',
+  'هجري',
+  'الموافق',
+  'الدعوى',
+  'القاضي',
+  'الشيخ',
+  'جلسة',
+  'أفهمت',
+];
+
+function countJudicialAnchors(text: string): number {
+  let count = 0;
+  for (const anchor of SAUDI_JUDICIAL_ANCHORS) {
+    if (text.includes(anchor)) count++;
+  }
+  return count;
+}
+
+/**
+ * تنظيف وتطبيع النص العربي المستخرج من PDF:
+ * - تحويل أشكال العرض العربية (Presentation Forms U+FB50..U+FEFF) عبر NFKC
+ * - إزالة علامات الاتجاه المخفية (BiDi) والتطويل (Kashida) والحروف الفارغة
+ * - إصلاح الأسطر العربية المعكوسة حرفياً في بعض ملفات PDF
+ */
+export function normalizeExtractedArabicPdfText(raw: string): string {
+  if (!raw) return '';
+  let text = raw
+    .normalize('NFKC')
+    .replace(/\u0000/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u061C\u00AD]/g, '')
+    .replace(/\u0640+/g, '')
+    .replace(/\r\n?/g, '\n');
+
+  // إصلاح الأسطر العربية التي يخرجها PDF.js معكوسة الحروف (مثل: "كصلا مقر" -> "رقم الصك")
+  const fixedLines = text.split('\n').map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return '';
+    const arabicChars = (trimmed.match(/[\u0600-\u06FF]/g) || []).length;
+    if (arabicChars < 4) return trimmed;
+
+    const origScore = countJudicialAnchors(trimmed);
+    const reversedAll = Array.from(trimmed).reverse().join('');
+    // عند العكس، أعد أرقام التواريخ والأعداد المتصلة لترتيبها الصحيح
+    const reversedFixedNums = reversedAll.replace(/\d+(?:[\/\-.:]\d+)*/g, (numToken) =>
+      Array.from(numToken).reverse().join('')
+    );
+    const revScore = countJudicialAnchors(reversedFixedNums);
+    if (revScore > origScore) {
+      return reversedFixedNums;
+    }
+
+    // إصلاح عكس كلمات السطر فقط إن كان يعطي تطابقاً أفضل مع عبارات الصكوك
+    const words = trimmed.split(/\s+/);
+    if (words.length >= 2 && words.length <= 24) {
+      const reversedWords = [...words].reverse().join(' ');
+      if (countJudicialAnchors(reversedWords) > origScore) {
+        return reversedWords;
+      }
+    }
+
+    return trimmed;
+  });
+
+  text = fixedLines.join('\n');
+
+  // إصلاح سنوات هجرية/ميلادية معكوسة الأرقام (مثل 6441/50/21 -> 1446/05/12)
+  text = text.replace(/\b([0-9]{2})41([\/\-])([0-9]{1,2})\2([0-9]{1,2})\b/g, (_m, revY, sep, mm, dd) => {
+    const y = `14${revY[1]}${revY[0]}`;
+    return `${y}${sep}${mm}${sep}${dd}`;
+  });
+  text = text.replace(/\b([0-9]{1,2})([\/\-])([0-9]{1,2})\2([0-9]{2})41\b/g, (_m, dd, sep, mm, revY) => {
+    const y = `14${revY[1]}${revY[0]}`;
+    return `${dd}${sep}${mm}${sep}${y}`;
+  });
+
+  return text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * تقييم جودة النص العربي المستخرج من PDF لكشف تشوّه الترميز أو غياب الطبقة النصية
+ */
+export function assessPdfArabicTextQuality(text: string): {
+  isGarbled: boolean;
+  arabicWordCount: number;
+  judicialAnchorCount: number;
+  qualityReason?: string;
+} {
+  const cleaned = (text || '').trim();
+  if (cleaned.length < 25) {
+    return {
+      isGarbled: true,
+      arabicWordCount: 0,
+      judicialAnchorCount: 0,
+      qualityReason: 'empty_or_scanned',
+    };
+  }
+
+  const nonWhitespace = cleaned.replace(/\s+/g, '');
+  const totalChars = Math.max(1, nonWhitespace.length);
+  const replacementChars = (nonWhitespace.match(/\uFFFD/g) || []).length;
+  const privateUseChars = (nonWhitespace.match(/[\uE000-\uF8FF]/g) || []).length;
+  const controlOrBoxChars = (nonWhitespace.match(/[\u0001-\u001F\u007F-\u009F\u2500-\u25FF]/g) || []).length;
+  const garbledRatio = (replacementChars + privateUseChars + controlOrBoxChars) / totalChars;
+
+  const arabicWords = cleaned.match(/[\u0621-\u064A]{2,}/g) || [];
+  const arabicWordCount = arabicWords.length;
+  const judicialAnchorCount = countJudicialAnchors(cleaned);
+
+  // فحص تشوّه خرائط الخطوط العربية (CMap) حيث تظهر حروف لاتينية عشوائية أو رموز غريبة بدل العربية
+  const latinNoiseChars = (nonWhitespace.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+  const arabicChars = (nonWhitespace.match(/[\u0621-\u064A]/g) || []).length;
+
+  if (garbledRatio > 0.08) {
+    return {
+      isGarbled: true,
+      arabicWordCount,
+      judicialAnchorCount,
+      qualityReason: 'corrupted_glyphs',
+    };
+  }
+
+  if (arabicWordCount < 6 && (latinNoiseChars > 40 || totalChars > 60)) {
+    return {
+      isGarbled: true,
+      arabicWordCount,
+      judicialAnchorCount,
+      qualityReason: 'missing_arabic_encoding',
+    };
+  }
+
+  // نص يحتوي على حروف عربية مبعثرة (حرف واحد مفصول بمسافات) بدون كلمات عربية حقيقية
+  if (arabicChars >= 30 && arabicWordCount < 5) {
+    return {
+      isGarbled: true,
+      arabicWordCount,
+      judicialAnchorCount,
+      qualityReason: 'fragmented_arabic_glyphs',
+    };
+  }
+
+  return {
+    isGarbled: false,
+    arabicWordCount,
+    judicialAnchorCount,
+  };
+}
+
 /**
  * حل مسار ملفات public المتوافق مع GitHub Pages (--base=./) والنطاقات المخصصة
  */
@@ -43,20 +229,176 @@ export function getPublicAssetUrl(fileName: string): string {
 }
 
 /**
- * استخراج النص العربي من ملف PDF مباشرة داخل المتصفح باستخدام unpdf (استيراد ثابت بدون chunks ديناميكية)
+ * استخراج النص العربي من ملف PDF مباشرة داخل المتصفح مع ترتيب الأسطر RTL وإصلاح الترميز وكشف التشوّه
  */
 export async function extractTextFromPdfFileInBrowser(
   file: File
-): Promise<{ text: string; totalPages: number }> {
+): Promise<PdfExtractionOutcome> {
   ensureStaticPdfJsModule();
   const buffer = await file.arrayBuffer();
   const data = new Uint8Array(buffer);
-  const extracted = await extractText(data, { mergePages: true });
-  const rawText = typeof extracted.text === 'string' ? extracted.text : '';
+
+  let structuredText = '';
+  let totalPages = 1;
+
+  // 1) استخراج واعي بالإحداثيات (X/Y) لترتيب الجداول والأسطر العربية من اليمين لليسار بدقة
+  try {
+    const loadingTask = (unpdfPdfjs as any).getDocument({
+      data: data.slice(),
+      useSystemFonts: true,
+      isEvalSupported: false,
+    });
+    const pdfDoc = await loadingTask.promise;
+    totalPages = pdfDoc.numPages || 1;
+    const pageTexts: string[] = [];
+
+    for (let p = 1; p <= totalPages; p++) {
+      const page = await pdfDoc.getPage(p);
+      const textContent = await page.getTextContent();
+      const items = Array.isArray(textContent?.items) ? textContent.items : [];
+
+      const lineMap = new Map<number, Array<{ x: number; str: string; width: number }>>();
+      for (const item of items) {
+        const str = typeof item?.str === 'string' ? item.str : '';
+        if (!str || !str.trim()) continue;
+        const transform = Array.isArray(item?.transform) ? item.transform : [1, 0, 0, 1, 0, 0];
+        const x = Number(transform[4]) || 0;
+        const y = Number(transform[5]) || 0;
+        const width = Number(item?.width) || 0;
+        // تجميع العناصر الواقعة على نفس السطر البصري (هامش 4 نقاط)
+        const bucketY = Math.round(y / 4) * 4;
+        const existing = lineMap.get(bucketY);
+        if (existing) {
+          existing.push({ x, str, width });
+        } else {
+          lineMap.set(bucketY, [{ x, str, width }]);
+        }
+      }
+
+      const sortedY = Array.from(lineMap.keys()).sort((a, b) => b - a);
+      const lines = sortedY.map((yKey) => {
+        const rowItems = lineMap.get(yKey) || [];
+        const hasArabic = rowItems.some((it) => /[\u0600-\u06FF\uFB50-\uFEFF]/.test(it.str));
+        // الأسطر العربية تُرتب من اليمين لليسار (X تنازلياً) لقراءة حقول وجداول ناجز بترتيبها الصحيح
+        rowItems.sort((a, b) => (hasArabic ? b.x - a.x : a.x - b.x));
+        return rowItems.map((it) => it.str.trim()).join(' ').trim();
+      });
+
+      pageTexts.push(lines.filter(Boolean).join('\n'));
+    }
+
+    structuredText = normalizeExtractedArabicPdfText(pageTexts.join('\n\n'));
+    await pdfDoc.destroy?.();
+  } catch {
+    // ننتقل لمحرك unpdf الافتراضي أدناه
+  }
+
+  // 2) استخراج احتياطي عبر unpdf extractText والمقارنة لاختيار النص الأوضح عربياً
+  let fallbackText = '';
+  try {
+    const extracted = await extractText(data.slice(), { mergePages: true });
+    totalPages = extracted.totalPages || totalPages;
+    fallbackText = normalizeExtractedArabicPdfText(
+      typeof extracted.text === 'string' ? extracted.text : ''
+    );
+  } catch {
+    // تجاهل إذا نجح الاستخراج الأول
+  }
+
+  const structuredQuality = assessPdfArabicTextQuality(structuredText);
+  const fallbackQuality = assessPdfArabicTextQuality(fallbackText);
+
+  const pickStructured =
+    structuredText.length > 0 &&
+    (structuredQuality.judicialAnchorCount > fallbackQuality.judicialAnchorCount ||
+      (structuredQuality.judicialAnchorCount === fallbackQuality.judicialAnchorCount &&
+        structuredQuality.arabicWordCount >= fallbackQuality.arabicWordCount));
+
+  const chosenText = pickStructured ? structuredText : fallbackText || structuredText;
+  const chosenQuality = pickStructured ? structuredQuality : fallbackQuality;
+
   return {
-    text: rawText.replace(/\u0000/g, '').trim(),
-    totalPages: extracted.totalPages || 1,
+    text: chosenText,
+    totalPages,
+    isGarbled: chosenQuality.isGarbled,
+    arabicWordCount: chosenQuality.arabicWordCount,
+    judicialAnchorCount: chosenQuality.judicialAnchorCount,
+    qualityReason: chosenQuality.qualityReason,
   };
+}
+
+/**
+ * تحويل صفحات ملف PDF إلى صور عالية الدقة عبر Canvas داخل المتصفح للتحليل البصري عند تشوّه الترميز أو غياب النص
+ */
+export async function renderPdfPagesToImagesInBrowser(
+  file: File,
+  maxPages = 6
+): Promise<{ images: RenderedPdfPageImage[]; totalPages: number }> {
+  if (typeof document === 'undefined') {
+    return { images: [], totalPages: 1 };
+  }
+
+  ensureStaticPdfJsModule();
+  const buffer = await file.arrayBuffer();
+  const data = new Uint8Array(buffer);
+
+  try {
+    const loadingTask = (unpdfPdfjs as any).getDocument({
+      data,
+      useSystemFonts: true,
+      isEvalSupported: false,
+    });
+    const pdfDoc = await loadingTask.promise;
+    const totalPages = pdfDoc.numPages || 1;
+
+    // اختيار الصفحات الأولى + الصفحة الأخيرة دائماً (حيث ترد التواريخ والأختام والقطعية والمنطوق)
+    const pageNumbers: number[] = [];
+    if (totalPages <= maxPages) {
+      for (let i = 1; i <= totalPages; i++) pageNumbers.push(i);
+    } else {
+      for (let i = 1; i <= maxPages - 1; i++) pageNumbers.push(i);
+      pageNumbers.push(totalPages);
+    }
+
+    const images: RenderedPdfPageImage[] = [];
+
+    for (const pageNum of pageNumbers) {
+      const page = await pdfDoc.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const targetScale = Math.min(2.0, Math.max(1.3, 1450 / Math.max(baseViewport.width, 600)));
+      const viewport = page.getViewport({ scale: targetScale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      const base64 = dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] : dataUrl;
+      if (base64 && base64.length > 200) {
+        images.push({
+          base64,
+          mimeType: 'image/jpeg',
+          pageNumber: pageNum,
+        });
+      }
+
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    await pdfDoc.destroy?.();
+    return { images, totalPages };
+  } catch (err) {
+    console.warn('[PDF Canvas Render Warning]', err);
+    return { images: [], totalPages: 1 };
+  }
 }
 
 function cleanSnippet(val?: string | null): string {
@@ -359,6 +701,336 @@ function buildRoleTailoredRecommendations(
   ];
 }
 
+const HIJRI_MONTHS_PATTERN =
+  '(?:محرم|صفر|ربيع\\s+(?:الأول|الاول|الثاني|الآخر|الاخر)|جمادى\\s+(?:الأولى|الاولى|الآخرة|الاخرة|الثانية)|رجب|شعبان|رمضان|شوال|ذ[وي]\\s+القعدة|ذ[وي]\\s+الحجة)';
+
+const HIJRI_DAY_CORE = '(?:30|[12]\\d|0?[1-9])';
+const HIJRI_MONTH_CORE = '(?:1[0-2]|0?[1-9])';
+const GREGORIAN_DAY_CORE = '(?:3[01]|[12]\\d|0?[1-9])';
+
+const HIJRI_NUMERIC_DATE_CORE = `(?:1[34]\\d{2}\\s*[\\/\\-\\.]\\s*${HIJRI_MONTH_CORE}\\s*[\\/\\-\\.]\\s*${HIJRI_DAY_CORE}|${HIJRI_DAY_CORE}\\s*[\\/\\-\\.]\\s*${HIJRI_MONTH_CORE}\\s*[\\/\\-\\.]\\s*1[34]\\d{2})`;
+
+const HIJRI_NAMED_DATE_CORE = `(?:${HIJRI_DAY_CORE}\\s*(?:من\\s+)?${HIJRI_MONTHS_PATTERN}\\s*(?:لعام\\s+|عام\\s+|سنة\\s+)?1[34]\\d{2})`;
+
+const HIJRI_ANY_DATE_CORE = `(?:(?:هـ\\s*)?${HIJRI_NUMERIC_DATE_CORE}(?:\\s*هـ?)?|${HIJRI_NAMED_DATE_CORE}(?:\\s*هـ?)?)`;
+
+const GREGORIAN_NUMERIC_DATE_CORE = `(?:(?:19|20)\\d{2}\\s*[\\/\\-\\.]\\s*${HIJRI_MONTH_CORE}\\s*[\\/\\-\\.]\\s*${GREGORIAN_DAY_CORE}|${GREGORIAN_DAY_CORE}\\s*[\\/\\-\\.]\\s*${HIJRI_MONTH_CORE}\\s*[\\/\\-\\.]\\s*(?:19|20)\\d{2})`;
+
+function formatExtractedHijriDate(raw: string): string {
+  const cleaned = normalizeArabicDigits(raw)
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s*([\/\-\.])\s*/g, '/')
+    .replace(/\s+/g, ' ')
+    .replace(/^هـ?\s+/, '')
+    .trim();
+  if (!cleaned || cleaned.length < 6) return M;
+  if (/هـ?$/.test(cleaned)) {
+    return cleaned.replace(/ه$/, 'هـ').replace(/(\d)هـ$/, '$1 هـ');
+  }
+  return `${cleaned} هـ`;
+}
+
+function formatExtractedGregorianDate(raw: string): string {
+  const cleaned = normalizeArabicDigits(raw)
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s*([\/\-\.])\s*/g, '/')
+    .replace(/\s+/g, ' ')
+    .replace(/(\d)م$/, '$1 م')
+    .trim();
+  return cleaned.length >= 8 ? cleaned : M;
+}
+
+function extractHijriDeedDate(normText: string): string {
+  const headText = normText.slice(0, 4500);
+  const patterns: RegExp[] = [
+    // 1. صيغ صريحة لتاريخ الصك أو الحكم على نفس السطر
+    new RegExp(
+      `(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|تحرير\\s+الصك|الحكم|الوثيقة|السند)|تاريخ\\s+الصك\\s+الهجري|تاريخه)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`,
+      'i'
+    ),
+    // 2. ترتيب جدول معكوس على نفس السطر (التاريخ يسبق عنوان الحقل)
+    new RegExp(
+      `(${HIJRI_ANY_DATE_CORE})[ \\t]*[:：\\-]?[ \\t]*(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|الحكم|الوثيقة))`,
+      'i'
+    ),
+    // 3. صيغ صريحة عبر سطرين في جداول ناجز
+    new RegExp(
+      `(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|تحرير\\s+الصك|الحكم|الوثيقة|السند)|تاريخ\\s+الصك\\s+الهجري|تاريخه)[ \\t]*[:：\\-(]?\\s*\\n\\s*(${HIJRI_ANY_DATE_CORE})`,
+      'i'
+    ),
+    new RegExp(
+      `(${HIJRI_ANY_DATE_CORE})[ \\t]*[:：\\-]?\\s*\\n\\s*(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|الحكم|الوثيقة))`,
+      'i'
+    ),
+    // 4. ترويسة "التاريخ" في أعلى الصك
+    new RegExp(`(?:^|\\n|\\s)التاريخ[ \\t]*[:：\\-(]?\\s*(?:\\n\\s*)?(${HIJRI_ANY_DATE_CORE})`, 'i'),
+    new RegExp(`(${HIJRI_ANY_DATE_CORE})[ \\t]*[:：\\-]?[ \\t]*التاريخ(?:\\s|$|\\n)`, 'i'),
+    // 5. صيغ تحرير وصدور الحكم داخل النص
+    new RegExp(
+      `(?:صدر\\s+(?:هذا\\s+)?الحكم\\s+بتاريخ|حرر\\s+(?:في|بتاريخ)|صادر\\s+بتاريخ|بتاريخ|وتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`,
+      'i'
+    ),
+    // 6. أي تاريخ هجري رقمي أو مسمّى في ترويسة الصك (أول 4500 حرف)
+    new RegExp(`(${HIJRI_NUMERIC_DATE_CORE}\\s*هـ?)`, 'i'),
+    new RegExp(`(${HIJRI_NAMED_DATE_CORE}\\s*هـ?)`, 'i'),
+  ];
+
+  for (let i = 0; i < patterns.length; i++) {
+    const scope = i >= 7 ? headText : normText;
+    const match = scope.match(patterns[i]);
+    if (match && match[1]) {
+      const formatted = formatExtractedHijriDate(match[1]);
+      if (formatted !== M) return formatted;
+    }
+  }
+
+  // محاولة أخيرة في كامل النص إذا لم يظهر في الترويسة
+  const fallbackMatch = normText.match(
+    new RegExp(`(${HIJRI_NUMERIC_DATE_CORE}|${HIJRI_NAMED_DATE_CORE})`, 'i')
+  );
+  if (fallbackMatch && fallbackMatch[1]) {
+    return formatExtractedHijriDate(fallbackMatch[1]);
+  }
+  return M;
+}
+
+function extractGregorianDeedDate(normText: string): string {
+  const patterns: RegExp[] = [
+    new RegExp(
+      `(?:تاريخ\\s+(?:الصك\\s+)?الميلادي|التاريخ\\s+الميلادي|الموافق|ميلادي)[ \\t]*[:：\\-(]?[ \\t]*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
+      'i'
+    ),
+    new RegExp(
+      `(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)[ \\t]*[:：\\-]?[ \\t]*(?:الموافق|التاريخ\\s+الميلادي|ميلادي)`,
+      'i'
+    ),
+    new RegExp(
+      `(?:تاريخ\\s+(?:الصك\\s+)?الميلادي|التاريخ\\s+الميلادي|الموافق|ميلادي)[ \\t]*[:：\\-(]?\\s*\\n\\s*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
+      'i'
+    ),
+    new RegExp(
+      `(?:تاريخ\\s+(?:الصك|الحكم)|بتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
+      'i'
+    ),
+    new RegExp(`(${GREGORIAN_NUMERIC_DATE_CORE}\\s*م)`, 'i'),
+  ];
+
+  for (const rx of patterns) {
+    const m = normText.match(rx);
+    if (m && m[1]) {
+      const formatted = formatExtractedGregorianDate(m[1]);
+      if (formatted !== M) return formatted;
+    }
+  }
+  return M;
+}
+
+function looksLikeCalendarDate(val: string): boolean {
+  return (
+    /^(?:1[34]|19|20)\d{2}[\/\-\.](?:1[0-2]|0?[1-9])[\/\-\.](?:3[01]|[12]\d|0?[1-9])$/.test(val) ||
+    /^(?:3[01]|[12]\d|0?[1-9])[\/\-\.](?:1[0-2]|0?[1-9])[\/\-\.](?:1[34]|19|20)\d{2}$/.test(val)
+  );
+}
+
+function extractIdNumberValue(text: string, patterns: RegExp[]): string {
+  for (const regex of patterns) {
+    const match = text.match(regex);
+    if (match && match[1]) {
+      const cleaned = cleanSnippet(match[1]);
+      if (cleaned !== M && !looksLikeCalendarDate(cleaned)) {
+        return cleaned;
+      }
+    }
+  }
+  return M;
+}
+
+function extractLabeledValue(
+  text: string,
+  forwardPatterns: RegExp[],
+  reversePatterns: RegExp[] = []
+): string {
+  const direct = extractMatch(text, forwardPatterns);
+  if (direct !== M) return direct;
+  return extractMatch(text, reversePatterns);
+}
+
+export function extractCoreDeedFieldsFromText(rawText: string) {
+  const normalizedArabic = normalizeExtractedArabicPdfText(rawText || '');
+  const normText = normalizeArabicDigits(normalizedArabic).replace(/[\u064B-\u065F\u0670]/g, '');
+
+  const deedNumber = extractIdNumberValue(normText, [
+    /(?:رقم\s+الصك|صك\s+حكم\s+رقم|الصك\s+رقم|رقم\s+صك\s+الحكم|رقم\s+الوثيقة)[ \t]*[:：(]?[ \t]*([0-9][0-9\/\-]{2,29})/i,
+    /([0-9][0-9\/\-]{3,29})[ \t]*[:：\-]?[ \t]*(?:رقم\s+الصك|رقم\s+صك\s+الحكم|صك\s+رقم)/i,
+    /(?:رقم\s+الصك|صك\s+حكم\s+رقم|الصك\s+رقم|رقم\s+صك\s+الحكم|رقم\s+الوثيقة)[ \t]*[:：(]?\s*\n\s*([0-9][0-9\/\-]{2,29})/i,
+    /([0-9][0-9\/\-]{3,29})[ \t]*[:：\-]?\s*\n\s*(?:رقم\s+الصك|رقم\s+صك\s+الحكم|صك\s+رقم)/i,
+  ]);
+
+  const caseNumber = extractIdNumberValue(normText, [
+    /(?:رقم\s+القضية(?:\s+الأساسية|\s+الاساسية)?|القضية\s+رقم|المقيدة\s+برقم|رقم\s+الدعوى)[ \t]*[:：(]?[ \t]*([0-9][0-9\/\-]{2,29})/i,
+    /([0-9][0-9\/\-]{3,29})[ \t]*[:：\-]?[ \t]*(?:رقم\s+القضية|القضية\s+رقم|رقم\s+الدعوى)/i,
+    /(?:رقم\s+القضية(?:\s+الأساسية|\s+الاساسية)?|القضية\s+رقم|المقيدة\s+برقم|رقم\s+الدعوى)[ \t]*[:：(]?\s*\n\s*([0-9][0-9\/\-]{2,29})/i,
+    /([0-9][0-9\/\-]{3,29})[ \t]*[:：\-]?\s*\n\s*(?:رقم\s+القضية|القضية\s+رقم|رقم\s+الدعوى)/i,
+  ]);
+
+  const courtName = extractMatch(normText, [
+    /((?:المحكمة\s+(?:التجارية|الجزائية|العامة|العمالية|العليا|الإدارية|الادارية)|محكمة\s+(?:الأحوال\s+الشخصية|الاحوال\s+الشخصية|الاستئناف|التنفيذ))[^\n،\-\.]{0,55})/i,
+    /(?:المحكمة|الجهة\s+القضائية)\s*[:：]\s*([^\n،]{3,70})/i,
+  ]);
+
+  const circuitName = extractMatch(normText, [
+    /((?:الدائرة|دائرة)\s+(?:القضائية|التجارية|الجزائية|الحقوقية|العمالية|الاستئنافية|الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة|المشتركة|الفردية|الأحوال)[^\n،\-\.]{0,50})/i,
+    /(?:الدائرة(?:\s+القضائية)?)\s*[:：]\s*([^\n،]{3,60})/i,
+    /((?:الدائرة|دائرة)\s+[^\n،\-\.]{3,45})/i,
+  ]);
+
+  const hijriDate = extractHijriDeedDate(normText);
+  const gregorianDate = extractGregorianDeedDate(normText);
+  const receiptDate = extractLabeledValue(
+    normText,
+    [
+      new RegExp(
+        `(?:تاريخ\\s+استلام(?:\\s+نسخة\\s+الحكم)?|تسليم\\s+نسخة\\s+الحكم|تاريخ\\s+التسليم|استلام\\s+الصك|إيداع\\s+الصك|ايداع\\s+الصك)\\s*[:：(]?\\s*(?:\\n\\s*)?(${HIJRI_ANY_DATE_CORE}|${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
+        'i'
+      ),
+    ],
+    [
+      new RegExp(
+        `(${HIJRI_ANY_DATE_CORE}|${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)\\s*[:：\\-]?\\s*(?:\\n\\s*)?(?:تاريخ\\s+استلام|تسليم\\s+نسخة\\s+الحكم|استلام\\s+الصك)`,
+        'i'
+      ),
+    ]
+  );
+
+  const plaintiff = extractMatch(normText, [
+    /(?:اسم\s+المدعي|المدعي|المدعية|المستأنف|الشاكي)\s*[:：\/]\s*([^\n،()]{2,85})/i,
+    /(?:اسم\s+المدعي|المدعي)\s*\n\s*([^\n،()]{3,70})/i,
+  ]);
+
+  const defendant = extractMatch(normText, [
+    /(?:اسم\s+المدعى\s+عليه|المدعى\s+عليه|المدعى\s+عليها|المتهم|المستأنف\s+ضده)\s*[:：\/]\s*([^\n،()]{2,85})/i,
+    /(?:اسم\s+المدعى\s+عليه|المدعى\s+عليه)\s*\n\s*([^\n،()]{3,70})/i,
+  ]);
+
+  const defendantId = extractMatch(normText, [
+    /(?:هوية\s+وطنية|رقم\s+الهوية(?:\s+الوطنية)?|هوية\s+رقم|سجل\s+مدني|إقامة\s+رقم|اقامة\s+رقم|سجل\s+تجاري(?:\s+رقم)?)\s*[:：(]?\s*(?:\n\s*)?([0-9]{6,15})/i,
+  ]);
+
+  const nationality = extractMatch(normText, [
+    /(?:الجنسية)\s*[:：\/]\s*([^\n،()]{2,35})/i,
+    /(سعودي(?:\s+الجنسية)?|سعودية(?:\s+الجنسية)?|مصري\s+الجنسية|يمني\s+الجنسية|باكستاني\s+الجنسية|هندي\s+الجنسية|سوري\s+الجنسية|أردني\s+الجنسية)/i,
+  ]);
+
+  return {
+    normalizedText: normalizedArabic,
+    normText,
+    deedNumber,
+    caseNumber,
+    courtName,
+    circuitName,
+    hijriDate,
+    gregorianDate,
+    receiptDate:
+      receiptDate !== M && /1[34]\d{2}/.test(receiptDate)
+        ? formatExtractedHijriDate(receiptDate)
+        : receiptDate,
+    plaintiff,
+    defendant,
+    defendantId,
+    nationality,
+  };
+}
+
+/**
+ * استكمال الحقول المفقودة في نتيجة التحليل (مثل تاريخ الصك أو رقمه) من النص المقروء السليم
+ * وإعادة احتساب مدد الاعتراض بدقة إذا اكتمل التاريخ.
+ */
+export function supplementDeedResultWithLocalText(
+  deedResult: any,
+  cleanText: string,
+  userPartyRole: UserPartyRole = 'unspecified'
+): any {
+  if (!deedResult || typeof deedResult !== 'object' || !cleanText || cleanText.trim().length < 20) {
+    return deedResult;
+  }
+
+  const isMissingVal = (v: any): boolean => {
+    if (typeof v !== 'string') return true;
+    const t = v.trim();
+    return (
+      !t ||
+      t === M ||
+      t.includes('غير مذكور') ||
+      t.includes('غير محدد') ||
+      t.includes('غير واضح') ||
+      t === '-' ||
+      t === 'N/A'
+    );
+  };
+
+  const extracted = extractCoreDeedFieldsFromText(cleanText);
+  const caseData = { ...(deedResult.بيانات_القضية || {}) };
+  const parties = { ...(deedResult.الاطراف || {}) };
+  let dateWasPatched = false;
+  let anyPatched = false;
+
+  const patchCase = (key: string, candidate: string, isDate = false) => {
+    if (isMissingVal(caseData[key]) && !isMissingVal(candidate)) {
+      caseData[key] = candidate;
+      anyPatched = true;
+      if (isDate) dateWasPatched = true;
+    }
+  };
+
+  patchCase('رقم_الصك', extracted.deedNumber);
+  patchCase('رقم_القضية', extracted.caseNumber);
+  patchCase('المحكمة', extracted.courtName);
+  patchCase('الدائرة', extracted.circuitName);
+  patchCase('تاريخ_الصك_هجري', extracted.hijriDate, true);
+  patchCase('تاريخ_الصك_ميلادي', extracted.gregorianDate, true);
+  patchCase('تاريخ_استلام_النسخة', extracted.receiptDate, true);
+
+  if (isMissingVal(parties.المدعي) && !isMissingVal(extracted.plaintiff)) {
+    parties.المدعي = extracted.plaintiff;
+    anyPatched = true;
+  }
+  if (isMissingVal(parties.المدعى_عليه) && !isMissingVal(extracted.defendant)) {
+    parties.المدعى_عليه = extracted.defendant;
+    anyPatched = true;
+  }
+  if (isMissingVal(parties.رقم_هوية_المدعى_عليه) && !isMissingVal(extracted.defendantId)) {
+    parties.رقم_هوية_المدعى_عليه = extracted.defendantId;
+    anyPatched = true;
+  }
+  if (isMissingVal(parties.الجنسية) && !isMissingVal(extracted.nationality)) {
+    parties.الجنسية = extracted.nationality;
+    anyPatched = true;
+  }
+
+  let verdict = deedResult.منطوق_الحكم_حرفيا;
+  if (isMissingVal(verdict)) {
+    const localVerdict = extractVerbatimVerdict(extracted.normalizedText);
+    if (!isMissingVal(localVerdict)) {
+      verdict = localVerdict;
+      anyPatched = true;
+    }
+  }
+
+  if (!anyPatched) return deedResult;
+
+  const mergedPayload = {
+    ...deedResult,
+    بيانات_القضية: caseData,
+    الاطراف: parties,
+    منطوق_الحكم_حرفيا: verdict,
+  };
+
+  if (dateWasPatched) {
+    return normalizeHighAccuracyDeedResult(mergedPayload, { userPartyRole });
+  }
+  return mergedPayload;
+}
+
 /**
  * تحليل نص صك حكم (مستخرج من PDF أو ملصوق) وإرجاع الكائن المهيكل HighAccuracyDeedAnalysis
  * بدقة حرفية ومنع كامل للتحريف، متوافق تماماً مع واجهة JudgmentDeedAnalyzerPage
@@ -367,57 +1039,33 @@ export function analyzeDeedTextToStructuredResult(
   rawText: string,
   options?: { userPartyRole?: UserPartyRole; fileName?: string }
 ) {
-  const text = (rawText || '').trim();
+  const core = extractCoreDeedFieldsFromText(rawText);
+  const text = core.normalizedText;
   const userPartyRole: UserPartyRole = options?.userPartyRole || 'unspecified';
 
-  const deedNumber = extractMatch(text, [
-    /(?:رقم\s+الصك|صك\s+حكم\s+رقم|الصك\s+رقم|رقم\s+صك\s+الحكم)\s*[:：(]?\s*([0-9٠-٩\/\-]{3,30})/i,
-  ]);
-  const caseNumber = extractMatch(text, [
-    /(?:رقم\s+القضية(?:\s+الأساسية)?|القضية\s+رقم|المقيدة\s+برقم|رقم\s+الدعوى)\s*[:：(]?\s*([0-9٠-٩\/\-]{3,30})/i,
-  ]);
-  const courtName = extractMatch(text, [
-    /((?:المحكمة\s+(?:التجارية|الجزائية|العامة|العمالية|العليا)|محكمة\s+(?:الأحوال\s+الشخصية|الاستئناف|التنفيذ))[^\n،\-\.]{0,55})/i,
-  ]);
-  const circuitName = extractMatch(text, [
-    /((?:الدائرة|دائرة)\s+(?:القضائية|التجارية|الجزائية|الحقوقية|العمالية|الاستئنافية|الأولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|التاسعة|العاشرة|المشتركة|الفردية)[^\n،\-\.]{0,45})/i,
-    /((?:الدائرة|دائرة)\s+[^\n،\-\.]{3,45})/i,
-  ]);
-  const hijriDate = extractMatch(text, [
-    /(?:تاريخ\s+الصك|تاريخ\s+الحكم|بتاريخ|وتاريخ|التاريخ)\s*[:：(]?\s*([0-9٠-٩]{1,4}\s*[\/\-]\s*[0-9٠-٩]{1,2}\s*[\/\-]\s*[0-9٠-٩]{2,4}\s*هـ?)/i,
-    /([0-9٠-٩]{4}\s*[\/\-]\s*[0-9٠-٩]{1,2}\s*[\/\-]\s*[0-9٠-٩]{1,2}\s*هـ)/,
-    /([0-9٠-٩]{1,2}\s*[\/\-]\s*[0-9٠-٩]{1,2}\s*[\/\-]\s*14[0-9]{2}\s*هـ?)/,
-  ]);
-  const gregorianDate = extractMatch(text, [
-    /(?:الموافق|ميلادي|بتاريخ)\s*[:：(]?\s*((?:19|20)[0-9]{2}[\/\-][0-9]{1,2}[\/\-][0-9]{1,2}|[0-9]{1,2}[\/\-][0-9]{1,2}[\/\-](?:19|20)[0-9]{2})\s*م?/i,
-  ]);
-  const receiptDate = extractMatch(text, [
-    /(?:تاريخ\s+استلام(?:\s+نسخة\s+الحكم)?|تسليم\s+نسخة\s+الحكم|استلام\s+الصك|إيداع\s+الصك)\s*[:：(]?\s*([0-9٠-٩]{1,4}[\/\-][0-9٠-٩]{1,2}[\/\-][0-9٠-٩]{2,4}\s*[هـم]?)/i,
-  ]);
+  const {
+    deedNumber,
+    caseNumber,
+    courtName,
+    circuitName,
+    hijriDate,
+    gregorianDate,
+    receiptDate,
+    plaintiff,
+    defendant,
+    defendantId,
+    nationality,
+  } = core;
 
-  const plaintiff = extractMatch(text, [
-    /(?:المدعي|المدعية|المستأنف|الشاكي)\s*[:：\/]\s*([^\n،()]{2,80})/i,
-  ]);
-  const defendant = extractMatch(text, [
-    /(?:المدعى\s+عليه|المدعى\s+عليها|المتهم|المستأنف\s+ضده)\s*[:：\/]\s*([^\n،()]{2,80})/i,
-  ]);
-  const defendantId = extractMatch(text, [
-    /(?:هوية\s+وطنية|رقم\s+الهوية|هوية\s+رقم|سجل\s+مدني|إقامة\s+رقم|سجل\s+تجاري(?:\s+رقم)?)\s*[:：(]?\s*([0-9٠-٩]{6,15})/i,
-  ]);
-  const nationality = extractMatch(text, [
-    /(?:الجنسية)\s*[:：\/]\s*([^\n،()]{2,35})/i,
-    /(سعودي\s+الجنسية|سعودية\s+الجنسية|مصري\s+الجنسية|يمني\s+الجنسية|باكستاني\s+الجنسية|هندي\s+الجنسية|سوري\s+الجنسية|أردني\s+الجنسية)/i,
-  ]);
-
-  const caseType = detectCaseType(text);
+  const caseType = detectCaseType(core.normText);
   const verbatimVerdict = extractVerbatimVerdict(text);
   const facts = extractFactsSection(text);
-  const evidenceItems = extractEvidenceItems(text);
-  const penalties = detectPenalties(text);
+  const evidenceItems = extractEvidenceItems(core.normText);
+  const penalties = detectPenalties(core.normText);
 
   const citedArticles = extractAllMatches(
-    text,
-    /(?:المادة|المواد)\s*\(?[0-9٠-٩]+(?:\s*[و،,\/\-]\s*[0-9٠-٩]+)*\)?(?:\s+من\s+نظام\s+[^\n،\.]{3,45})?/g,
+    core.normText,
+    /(?:المادة|المواد)\s*\(?[0-9]+(?:\s*[و،,\/\-]\s*[0-9]+)*\)?(?:\s+من\s+نظام\s+[^\n،\.]{3,45})?/g,
     10
   );
 
@@ -428,7 +1076,7 @@ export function analyzeDeedTextToStructuredResult(
     circuitType: caseType !== M ? caseType : undefined,
     courtName: courtName !== M ? courtName : undefined,
     verdictText: verbatimVerdict !== M ? verbatimVerdict : undefined,
-    finalityText: text.slice(0, 4000),
+    finalityText: core.normText.slice(0, 4000),
   });
 
   const isFinal =

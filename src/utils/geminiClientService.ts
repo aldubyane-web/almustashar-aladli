@@ -41,6 +41,10 @@ import {
   expandDeedDetailsInBrowser,
   explainSaudiStatuteArticleInBrowser,
   extractTextFromPdfFileInBrowser,
+  PdfExtractionOutcome,
+  RenderedPdfPageImage,
+  renderPdfPagesToImagesInBrowser,
+  supplementDeedResultWithLocalText,
 } from './clientDeedAnalyzer';
 
 async function postGeminiApi<T>(endpoint: string, body: Record<string, any>): Promise<T | null> {
@@ -59,8 +63,79 @@ async function postGeminiApi<T>(endpoint: string, body: Record<string, any>): Pr
   }
 }
 
+function isMissingDeedField(val: any): boolean {
+  if (typeof val !== 'string') return true;
+  const trimmed = val.trim();
+  return (
+    !trimmed ||
+    trimmed === MISSING_DATA_PLACEHOLDER ||
+    trimmed === MISSING_FIELD_TEXT ||
+    trimmed.includes('غير مذكور') ||
+    trimmed.includes('غير محدد') ||
+    trimmed.includes('غير واضح') ||
+    trimmed === '-' ||
+    trimmed === 'N/A'
+  );
+}
+
+function hasCriticalMissingDeedFields(result: any): boolean {
+  if (!result || typeof result !== 'object') return true;
+  const c = result.بيانات_القضية || {};
+  const missingBothDates =
+    isMissingDeedField(c.تاريخ_الصك_هجري) && isMissingDeedField(c.تاريخ_الصك_ميلادي);
+  const missingIdsAndVerdict =
+    isMissingDeedField(c.رقم_الصك) &&
+    isMissingDeedField(c.رقم_القضية) &&
+    isMissingDeedField(result.منطوق_الحكم_حرفيا);
+  return missingBothDates || missingIdsAndVerdict;
+}
+
+function mergeVisualDeedResult(
+  primary: any,
+  visual: any,
+  userPartyRole: UserPartyRole
+): any {
+  if (!visual || typeof visual !== 'object') return primary;
+  if (!primary || typeof primary !== 'object') return visual;
+
+  const mergedCase = { ...(primary.بيانات_القضية || {}) };
+  const visualCase = visual.بيانات_القضية || {};
+  for (const key of Object.keys(visualCase)) {
+    if (isMissingDeedField(mergedCase[key]) && !isMissingDeedField(visualCase[key])) {
+      mergedCase[key] = visualCase[key];
+    }
+  }
+
+  const mergedParties = { ...(primary.الاطراف || {}) };
+  const visualParties = visual.الاطراف || {};
+  for (const key of Object.keys(visualParties)) {
+    if (isMissingDeedField(mergedParties[key]) && !isMissingDeedField(visualParties[key])) {
+      mergedParties[key] = visualParties[key];
+    }
+  }
+
+  const mergedPayload = {
+    ...primary,
+    بيانات_القضية: mergedCase,
+    الاطراف: mergedParties,
+    الوقائع: !isMissingDeedField(primary.الوقائع) ? primary.الوقائع : visual.الوقائع,
+    التهمة_والمادة_النظامية: !isMissingDeedField(primary.التهمة_والمادة_النظامية)
+      ? primary.التهمة_والمادة_النظامية
+      : visual.التهمة_والمادة_النظامية,
+    منطوق_الحكم_حرفيا: !isMissingDeedField(primary.منطوق_الحكم_حرفيا)
+      ? primary.منطوق_الحكم_حرفيا
+      : visual.منطوق_الحكم_حرفيا,
+  };
+
+  return normalizeHighAccuracyDeedResult(mergedPayload, {
+    fallbackText: MISSING_FIELD_TEXT || MISSING_DATA_PLACEHOLDER,
+    userPartyRole,
+  });
+}
+
 /**
  * 1) تحليل صك الحكم (ملف PDF أو صورة أو نص) عبر الخادم
+ *    مع فحص سلامة الترميز العربي في PDF والتحويل التلقائي لصفحات PDF إلى صور للتحليل البصري عند الحاجة
  */
 export async function analyzeJudgmentDeedClient(params: {
   file?: File;
@@ -88,31 +163,112 @@ export async function analyzeJudgmentDeedClient(params: {
     else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) effectiveMime = 'image/jpeg';
   }
 
+  const isPdfUpload = Boolean(params.file && effectiveMime === 'application/pdf');
+  let extractedPdf: PdfExtractionOutcome | null = null;
+  let renderedPageImages: RenderedPdfPageImage[] = [];
+  let totalPages: number | undefined;
+
+  if (isPdfUpload && params.file) {
+    try {
+      extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
+      totalPages = extractedPdf.totalPages;
+      if (extractedPdf.isGarbled) {
+        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 6);
+        renderedPageImages = rendered.images;
+        if (rendered.totalPages) totalPages = rendered.totalPages;
+      }
+    } catch (pdfInspectErr) {
+      console.warn('[PDF Pre-Inspection Warning]', pdfInspectErr);
+    }
+  }
+
+  const cleanLocalPdfText =
+    extractedPdf && !extractedPdf.isGarbled && extractedPdf.text.length >= 25
+      ? extractedPdf.text
+      : '';
+
+  const requestDocumentText =
+    params.documentText && params.documentText.trim().length >= 20
+      ? params.documentText
+      : cleanLocalPdfText
+        ? cleanLocalPdfText.slice(0, 35000)
+        : undefined;
+
   const serverRes = await postGeminiApi<{
     parsed: Record<string, any> | null;
     errorCode?: string;
     errorMessage?: string;
   }>('/api/gemini/analyze-deed', {
-    fileBase64: params.fileBase64,
+    fileBase64: renderedPageImages.length > 0 ? undefined : params.fileBase64,
     mimeType: effectiveMime || params.mimeType,
     fileName: params.fileName,
-    documentText: params.documentText,
+    documentText: requestDocumentText,
     userPartyRole: resolvedPartyRole,
+    pageImages: renderedPageImages.length > 0 ? renderedPageImages : undefined,
   });
 
-  if (serverRes?.parsed && typeof serverRes.parsed === 'object' && Object.keys(serverRes.parsed).length > 0) {
-    const normalized = normalizeHighAccuracyDeedResult(serverRes.parsed, {
+  if (
+    serverRes?.parsed &&
+    typeof serverRes.parsed === 'object' &&
+    Object.keys(serverRes.parsed).length > 0
+  ) {
+    let normalized = normalizeHighAccuracyDeedResult(serverRes.parsed, {
       fallbackText: MISSING_FIELD_TEXT || MISSING_DATA_PLACEHOLDER,
       userPartyRole: resolvedPartyRole,
     });
-    return { result: normalized };
+
+    if (cleanLocalPdfText) {
+      normalized = supplementDeedResultWithLocalText(
+        normalized,
+        cleanLocalPdfText,
+        resolvedPartyRole
+      );
+    }
+
+    // إذا بقيت حقول حرجة مفقودة (مثل تاريخ الصك) في ملف PDF ولم نجرّب القراءة البصرية بعد، نُحوّل الصفحات إلى صور ونعيد القراءة بصرياً
+    if (
+      isPdfUpload &&
+      params.file &&
+      renderedPageImages.length === 0 &&
+      hasCriticalMissingDeedFields(normalized)
+    ) {
+      try {
+        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 6);
+        if (rendered.images.length > 0) {
+          if (rendered.totalPages) totalPages = rendered.totalPages;
+          const visualRes = await postGeminiApi<{
+            parsed: Record<string, any> | null;
+          }>('/api/gemini/analyze-deed', {
+            mimeType: 'application/pdf',
+            fileName: params.fileName,
+            userPartyRole: resolvedPartyRole,
+            pageImages: rendered.images,
+          });
+          if (
+            visualRes?.parsed &&
+            typeof visualRes.parsed === 'object' &&
+            Object.keys(visualRes.parsed).length > 0
+          ) {
+            const visualNormalized = normalizeHighAccuracyDeedResult(visualRes.parsed, {
+              fallbackText: MISSING_FIELD_TEXT || MISSING_DATA_PLACEHOLDER,
+              userPartyRole: resolvedPartyRole,
+            });
+            normalized = mergeVisualDeedResult(normalized, visualNormalized, resolvedPartyRole);
+          }
+        }
+      } catch (visualRetryErr) {
+        console.warn('[PDF Visual Retry Warning]', visualRetryErr);
+      }
+    }
+
+    return { result: normalized, totalPages };
   }
 
   if (serverRes?.errorCode === 'UNREADABLE_FILE' && serverRes.errorMessage) {
     throw new Error(serverRes.errorMessage);
   }
 
-  // Fallback directly inside browser via unpdf (for electronic PDFs) or text literal analyzer
+  // مسار الاحتياطي للنص الملصوق مباشرة
   if (hasText) {
     return {
       result: analyzeDeedTextToStructuredResult(params.documentText!, {
@@ -122,20 +278,31 @@ export async function analyzeJudgmentDeedClient(params: {
     };
   }
 
-  if (params.file && effectiveMime === 'application/pdf') {
-    try {
-      const extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
-      if (extractedPdf.text && extractedPdf.text.length >= 10) {
-        return {
-          result: analyzeDeedTextToStructuredResult(extractedPdf.text, {
-            userPartyRole: resolvedPartyRole,
-            fileName: params.file.name,
-          }),
-          totalPages: extractedPdf.totalPages,
-        };
+  // مسار الاحتياطي لملف PDF الإلكتروني ذي الطبقة النصية العربية السليمة
+  if (isPdfUpload && params.file) {
+    if (!extractedPdf) {
+      try {
+        extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
+        totalPages = extractedPdf.totalPages;
+      } catch (pdfErr: any) {
+        console.warn('[Browser PDF Fallback Extraction Warning]', pdfErr);
       }
-    } catch (pdfErr: any) {
-      console.warn('[Browser PDF Fallback Extraction Warning]', pdfErr);
+    }
+
+    if (extractedPdf && !extractedPdf.isGarbled && extractedPdf.text.length >= 25) {
+      return {
+        result: analyzeDeedTextToStructuredResult(extractedPdf.text, {
+          userPartyRole: resolvedPartyRole,
+          fileName: params.file.name,
+        }),
+        totalPages: extractedPdf.totalPages,
+      };
+    }
+
+    if (extractedPdf && extractedPdf.isGarbled) {
+      throw new Error(
+        'ملف الـ PDF المرفوع يحتوي على ترميز خط عربي مشوّه أو صفحات مصوّرة ضوئياً، ولا يمكن استخراج حقوله بدقة دون المحرك البصري على الخادم (لتفادي ظهور حقول ناقصة مثل تاريخ الصك). يُرجى تشغيل النسخة المتصلة بالخادم، أو نسخ نص الصك ولصقه عبر «لصق نص الصك»، أو رفع ملف PDF الإلكتروني الأصلي من ناجز (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+      );
     }
   }
 
@@ -157,7 +324,7 @@ export async function analyzeJudgmentDeedClient(params: {
     );
   }
 
-  if (params.file && effectiveMime === 'application/pdf') {
+  if (isPdfUpload) {
     throw new Error(
       'الملف المرفوع يبدو صورة ممسوحة ضوئياً بدون طبقة نصية مقروءة، وتعذر الاتصال بمحرك الذكاء الاصطناعي حالياً. يُرجى رفع ملف PDF الإلكتروني الأصلي الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
     );

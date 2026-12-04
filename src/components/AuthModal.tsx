@@ -501,7 +501,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onOpenPrivacyPolicy }) => 
             onClick={closeAuthModal}
             className="w-full text-center text-xs text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
           >
-            متابعة التجربة المجانية (تحليل صك واحد فقط)
+            المتابعة دون تسجيل الدخول
           </button>
         </div>
       </div>

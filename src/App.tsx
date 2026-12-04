@@ -366,8 +366,8 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
           </div>
         )}
 
-        {/* Calm Trial & Subscription Notice for Non-Subscribed Users */}
-        {!isSubscribed && !isEmailUnverified && (
+        {/* Calm Trial & Subscription Notice (only when trial quota limit is active) */}
+        {!isSubscribed && !isEmailUnverified && Number.isFinite(remainingTrialAnalyses) && (
           <div className="bg-slate-900/90 border border-emerald-900/50 rounded-xl px-4 py-2.5 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-semibold text-emerald-300">

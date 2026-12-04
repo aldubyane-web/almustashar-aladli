@@ -433,8 +433,11 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     }
   }, [user?.uid, user?.emailVerified, profile?.trialAnalysesUsed, isSubscribed]);
 
+  // وضع الاختبار المفتوح: إتاحة تحليل الصكوك وكافة خصائص التحليل والمخرجات دون حد التجربة الواحدة أو قيود الحصص
+  const isUnrestrictedAccess = true;
+
   const usedTrialAnalyses = useMemo(() => {
-    if (isSubscribed) return 0;
+    if (isUnrestrictedAccess || isSubscribed) return 0;
     if (user) {
       // Signed-in accounts are strictly isolated from guest localStorage counts
       if (profile) {
@@ -443,11 +446,12 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
       return Math.max(userLocalTrialCount, 0);
     }
     return Math.max(guestTrialCount, 0);
-  }, [isSubscribed, user, profile, userLocalTrialCount, guestTrialCount]);
+  }, [isUnrestrictedAccess, isSubscribed, user, profile, userLocalTrialCount, guestTrialCount]);
 
-  const remainingTrialAnalyses = isSubscribed
-    ? Number.POSITIVE_INFINITY
-    : Math.max(0, FREE_TRIAL_LIMIT - usedTrialAnalyses);
+  const remainingTrialAnalyses =
+    isUnrestrictedAccess || isSubscribed
+      ? Number.POSITIVE_INFINITY
+      : Math.max(0, FREE_TRIAL_LIMIT - usedTrialAnalyses);
 
   const openAuthModal = (mode: 'login' | 'register' = 'login') => {
     setAuthModalInitialMode(mode);
@@ -615,7 +619,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   };
 
   const checkCanAnalyzeDeed = (): boolean => {
-    if (isSubscribed) return true;
+    if (isUnrestrictedAccess || isSubscribed) return true;
     if (remainingTrialAnalyses > 0) return true;
     openSubscriptionModal(
       'استهلكت التجربة المجانية الوحيدة المتاحة في قسم «تحليل صك الحكم». اشترك الآن في الباقة الشهرية (180 ريال / شهرياً) أو الباقة السنوية (460 ريال / سنوياً — توفير 79% مقارنة بالدفع الشهري) للمتابعة دون قيود.'
@@ -624,7 +628,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   };
 
   const checkCanUseSubscriberFeature = (featureLabel: string): boolean => {
-    if (isSubscribed) return true;
+    if (isUnrestrictedAccess || isSubscribed) return true;
     openSubscriptionModal(
       `خدمة «${featureLabel}» تتطلب اشتراكاً فعّالاً (التجربة المجانية مقتصرة على تجربة واحدة داخل قسم «تحليل صك الحكم» فقط). اختر الباقة الشهرية (180 ريال / شهرياً) أو الباقة السنوية (460 ريال / سنوياً — توفير 79% مقارنة بالدفع الشهري) لفتح جميع الخدمات والأرشيف الكامل.`
     );
@@ -632,7 +636,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   };
 
   const recordDeedAnalysisUsage = async () => {
-    if (isSubscribed) return;
+    if (isUnrestrictedAccess || isSubscribed) return;
     if (user) {
       markTrialV2Migrated(user.uid);
       const currentCount = profile
@@ -706,7 +710,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   const saveDeedToArchive = async (
     payload: Omit<ArchivedDeedRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>
   ): Promise<string | null> => {
-    if (!user || !user.emailVerified || !isSubscribed) return null;
+    if (!user || !user.emailVerified || (!isUnrestrictedAccess && !isSubscribed)) return null;
     try {
       return await saveDeedArchiveDoc(user.uid, payload);
     } catch {
@@ -726,7 +730,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     partyRole: UserPartyRole;
     draftText: string;
   }): Promise<string | null> => {
-    if (!user || !user.emailVerified || !isSubscribed) return null;
+    if (!user || !user.emailVerified || (!isUnrestrictedAccess && !isSubscribed)) return null;
     try {
       return await saveMemorandumArchiveDoc(user.uid, payload);
     } catch {
@@ -748,7 +752,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     messageCount: number;
     transcriptText: string;
   }): Promise<string | null> => {
-    if (!user || !user.emailVerified || !isSubscribed) return null;
+    if (!user || !user.emailVerified || (!isUnrestrictedAccess && !isSubscribed)) return null;
     try {
       return await saveConsultationArchiveDoc(user.uid, payload);
     } catch {

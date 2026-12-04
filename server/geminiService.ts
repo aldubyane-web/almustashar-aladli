@@ -500,19 +500,61 @@ async function generateContentOnServer(options: {
   throw lastErr || new Error('AI generation failed');
 }
 
+const ALLOWED_PAGE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_PAGE_IMAGES = 8;
+const MAX_SINGLE_PAGE_IMAGE_BASE64_LEN = 6 * 1024 * 1024;
+
+export interface ServerPageImageInput {
+  base64: string;
+  mimeType?: string;
+  pageNumber?: number;
+}
+
 export async function analyzeDeedOnServer(params: {
   fileBase64?: string;
   mimeType?: string;
   fileName?: string;
   documentText?: string;
   userPartyRole?: string;
+  pageImages?: ServerPageImageInput[];
 }): Promise<{ parsed: Record<string, any> | null; errorCode?: string; errorMessage?: string }> {
   const resolvedPartyRole = normalizeUserPartyRole(params.userPartyRole);
   const hasFile = Boolean(params.fileBase64 && params.fileBase64.trim());
   const hasText = Boolean(params.documentText && params.documentText.trim().length >= 20);
 
-  if (!hasFile && !hasText) {
-    return { parsed: null, errorCode: 'INVALID_INPUT', errorMessage: 'يرجى إرفاق ملف صك الحكم أو لصق نص الصك للتحليل.' };
+  const validPageImages: Array<{ data: string; mimeType: string; pageNumber: number }> = [];
+  if (Array.isArray(params.pageImages)) {
+    for (let i = 0; i < Math.min(params.pageImages.length, MAX_PAGE_IMAGES); i++) {
+      const item = params.pageImages[i];
+      if (!item || typeof item.base64 !== 'string') continue;
+      const rawData = (
+        item.base64.includes(';base64,') ? item.base64.split(';base64,')[1] : item.base64
+      ).trim();
+      if (!rawData || rawData.length < 100 || rawData.length > MAX_SINGLE_PAGE_IMAGE_BASE64_LEN) {
+        continue;
+      }
+      let imgMime = String(item.mimeType || 'image/jpeg').toLowerCase().trim();
+      if (imgMime === 'image/jpg') imgMime = 'image/jpeg';
+      if (!ALLOWED_PAGE_IMAGE_MIMES.has(imgMime)) imgMime = 'image/jpeg';
+      validPageImages.push({
+        data: rawData,
+        mimeType: imgMime,
+        pageNumber:
+          typeof item.pageNumber === 'number' && Number.isFinite(item.pageNumber)
+            ? item.pageNumber
+            : i + 1,
+      });
+    }
+  }
+
+  const hasPageImages = validPageImages.length > 0;
+
+  if (!hasFile && !hasText && !hasPageImages) {
+    return {
+      parsed: null,
+      errorCode: 'INVALID_INPUT',
+      errorMessage: 'يرجى إرفاق ملف صك الحكم أو لصق نص الصك للتحليل.',
+    };
   }
 
   const clients = getServerGeminiClients();
@@ -534,12 +576,33 @@ export async function analyzeDeedOnServer(params: {
     today.hijriFormatted,
     resolvedPartyRole
   );
-  const dynamicUserPrompt = hasText
-    ? `${baseUserPrompt}\n\nنص صك الحكم المرفق للتحليل الحرفي:\n"""\n${params.documentText!.trim()}\n"""`
-    : baseUserPrompt;
+
+  const visualGuidance = hasPageImages
+    ? `\n\nتنبيه قراءة بصرية مهم: الصور المرفقة (${validPageImages.length} صفحة) هي صفحات مصوّرة مباشرة من ملف PDF لتفادي أي تشوّه في ترميز الخط العربي. اقرأ جميع الحقول بصرياً بدقة تامة من ترويسة الصك وجداوله وأختامه (لا سيما: تاريخ الصك الهجري والميلادي، رقم الصك، رقم القضية، المحكمة، الدائرة، أسماء الأطراف، ومنطوق الحكم حرفياً) ولا تترك أي حقل ظاهراً في الصور بعبارة (غير مذكور في نص الصك المرفق).`
+    : '';
+
+  const textReferenceSection = hasText
+    ? `\n\n${
+        hasFile || hasPageImages
+          ? 'نص مرجعي مستخرج ومعالَج ترميزه من الصك للمطابقة وتفادي فقدان التواريخ والأرقام:'
+          : 'نص صك الحكم المرفق للتحليل الحرفي:'
+      }\n"""\n${params.documentText!.trim()}\n"""`
+    : '';
+
+  const dynamicUserPrompt = `${baseUserPrompt}${visualGuidance}${textReferenceSection}`;
 
   const parts: any[] = [];
-  if (hasFile && cleanBase64) {
+  if (hasPageImages) {
+    // نُرفق صور الصفحات مباشرة للتحليل البصري الصافي لتفادي اعتماد النموذج على طبقة نصية مشوّهة داخل PDF
+    for (const pageImg of validPageImages) {
+      parts.push({
+        inlineData: {
+          mimeType: pageImg.mimeType,
+          data: pageImg.data,
+        },
+      });
+    }
+  } else if (hasFile && cleanBase64) {
     parts.push({
       inlineData: {
         mimeType: effectiveMime,
