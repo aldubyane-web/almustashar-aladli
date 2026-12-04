@@ -5,14 +5,22 @@ import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({mode}) => {
+export default defineConfig(({command, mode}) => {
   const env = loadEnv(mode, '.', '');
   const geminiApiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
 
   return {
-    base: '/',
+    base: command === 'build' ? './' : '/',
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(geminiApiKey),
+    },
+    build: {
+      chunkSizeWarningLimit: 6000,
+      rolldownOptions: {
+        output: {
+          codeSplitting: false,
+        },
+      },
     },
     plugins: [
       react(),
@@ -62,10 +70,15 @@ export default defineConfig(({mode}) => {
           'privacy.html',
         ],
         workbox: {
+          cacheId: 'almustashar-aladli-v2',
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/\.well-known\//, /^\/privacy(\.html)?\/?$/],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

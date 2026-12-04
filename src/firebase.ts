@@ -1,10 +1,62 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import appletFirebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function pickConfigValue(envVal: unknown, jsonVal: unknown): string {
+  const fromEnv = typeof envVal === 'string' ? envVal.trim() : '';
+  if (fromEnv) return fromEnv;
+  return typeof jsonVal === 'string' ? jsonVal.trim() : '';
+}
+
+const resolvedFirebaseConfig = {
+  apiKey: pickConfigValue(import.meta.env.VITE_FIREBASE_API_KEY, appletFirebaseConfig.apiKey),
+  authDomain: pickConfigValue(
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    appletFirebaseConfig.authDomain
+  ),
+  projectId: pickConfigValue(
+    import.meta.env.VITE_FIREBASE_PROJECT_ID,
+    appletFirebaseConfig.projectId
+  ),
+  storageBucket: pickConfigValue(
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    appletFirebaseConfig.storageBucket
+  ),
+  messagingSenderId: pickConfigValue(
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    appletFirebaseConfig.messagingSenderId
+  ),
+  appId: pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, appletFirebaseConfig.appId),
+};
+
+const resolvedFirestoreDatabaseId = pickConfigValue(
+  import.meta.env.VITE_FIREBASE_DATABASE_ID,
+  appletFirebaseConfig.firestoreDatabaseId
+);
+
+const missingRequiredKeys = (['apiKey', 'authDomain', 'projectId', 'appId'] as const).filter(
+  (key) => !resolvedFirebaseConfig[key]
+);
+
+export const firebaseConfigStatus = {
+  isValid: missingRequiredKeys.length === 0,
+  missingKeys: missingRequiredKeys,
+  projectId: resolvedFirebaseConfig.projectId,
+  authDomain: resolvedFirebaseConfig.authDomain,
+};
+
+if (!firebaseConfigStatus.isValid) {
+  console.error(
+    '[Firebase Config Error] Missing required Firebase configuration fields:',
+    missingRequiredKeys
+  );
+}
+
+const app = initializeApp(resolvedFirebaseConfig);
+export const db = resolvedFirestoreDatabaseId
+  ? getFirestore(app, resolvedFirestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

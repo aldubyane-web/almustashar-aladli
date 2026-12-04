@@ -1,3 +1,5 @@
+import { definePDFJSModule, extractText } from 'unpdf';
+import * as unpdfPdfjs from 'unpdf/pdfjs';
 import {
   ActiveDeedChatContext,
   AnalysisResult,
@@ -20,6 +22,14 @@ import { generateIntelligentJudicialAdvisorReply } from './fallbackLegalAnalyzer
 
 const M = MISSING_DATA_PLACEHOLDER;
 
+let isPdfJsConfigured = false;
+function ensureStaticPdfJsModule() {
+  if (!isPdfJsConfigured) {
+    definePDFJSModule(() => Promise.resolve(unpdfPdfjs));
+    isPdfJsConfigured = true;
+  }
+}
+
 /**
  * حل مسار ملفات public المتوافق مع GitHub Pages (--base=./) والنطاقات المخصصة
  */
@@ -33,14 +43,14 @@ export function getPublicAssetUrl(fileName: string): string {
 }
 
 /**
- * استخراج النص العربي من ملف PDF مباشرة داخل المتصفح باستخدام unpdf (بدون خادم خلفي)
+ * استخراج النص العربي من ملف PDF مباشرة داخل المتصفح باستخدام unpdf (استيراد ثابت بدون chunks ديناميكية)
  */
 export async function extractTextFromPdfFileInBrowser(
   file: File
 ): Promise<{ text: string; totalPages: number }> {
+  ensureStaticPdfJsModule();
   const buffer = await file.arrayBuffer();
   const data = new Uint8Array(buffer);
-  const { extractText } = await import('unpdf');
   const extracted = await extractText(data, { mergePages: true });
   const rawText = typeof extracted.text === 'string' ? extracted.text : '';
   return {

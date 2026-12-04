@@ -2,17 +2,26 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import {
   createUserWithEmailAndPassword,
   deleteUser,
+  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithPopup,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User,
 } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  firebaseConfigStatus,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import {
   ArchivedConsultationRecord,
   ArchivedDeedRecord,
@@ -92,7 +101,10 @@ interface AuthSubscriptionContextValue {
   closeAccountModal: () => void;
 
   // Auth actions
+  authRedirectError: any | null;
+  clearAuthRedirectError: () => void;
   signInWithGoogle: () => Promise<void>;
+  signInWithGoogleRedirect: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (displayName: string, email: string, password: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
@@ -156,9 +168,31 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   const [subscriptionPromptReason, setSubscriptionPromptReason] = useState<string | null>(null);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<AccountModalTab>('profile');
+  const [authRedirectError, setAuthRedirectError] = useState<any | null>(null);
 
   const signOutListenersRef = useRef<Set<() => void>>(new Set());
   const isGooglePlayTwa = useMemo(() => detectGooglePlayTwaEnvironment(), []);
+
+  // Capture result or error when returning from signInWithRedirect (Google fallback)
+  useEffect(() => {
+    getRedirectResult(auth)
+      .then((result) => {
+        if (result?.user) {
+          setAuthRedirectError(null);
+          setIsAuthModalOpen(false);
+        }
+      })
+      .catch((err: any) => {
+        console.error('[Firebase Auth Redirect Error]', {
+          code: err?.code,
+          message: err?.message,
+          hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+          authDomain: firebaseConfigStatus.authDomain,
+        });
+        setAuthRedirectError(err);
+        setIsAuthModalOpen(true);
+      });
+  }, []);
 
   const clearAllPrivateState = () => {
     setProfile(null);
@@ -360,27 +394,97 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
 
   const closeAccountModal = () => setIsAccountModalOpen(false);
 
+  const clearAuthRedirectError = () => setAuthRedirectError(null);
+
+  const signInWithGoogleRedirect = async () => {
+    setAuthRedirectError(null);
+    if (!firebaseConfigStatus.isValid) {
+      const cfgErr: any = new Error('إعدادات Firebase غير مكتملة.');
+      cfgErr.code = 'auth/invalid-api-key';
+      throw cfgErr;
+    }
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: any) {
+      console.error('[Firebase Auth Google Redirect Error]', {
+        code: err?.code,
+        message: err?.message,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+        authDomain: firebaseConfigStatus.authDomain,
+      });
+      throw err;
+    }
+  };
+
   const signInWithGoogle = async () => {
-    await signInWithPopup(auth, googleProvider);
-    setIsAuthModalOpen(false);
+    setAuthRedirectError(null);
+    if (!firebaseConfigStatus.isValid) {
+      const cfgErr: any = new Error('إعدادات Firebase غير مكتملة.');
+      cfgErr.code = 'auth/invalid-api-key';
+      throw cfgErr;
+    }
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setIsAuthModalOpen(false);
+    } catch (err: any) {
+      const code = err?.code || '';
+      console.error('[Firebase Auth Google Popup Error]', {
+        code,
+        message: err?.message,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+        authDomain: firebaseConfigStatus.authDomain,
+        projectId: firebaseConfigStatus.projectId,
+      });
+
+      // Automatically fall back to redirect when browser blocks popups or environment disallows popups
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
+      throw err;
+    }
   };
 
   const signInWithEmail = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
-    setIsAuthModalOpen(false);
+    setAuthRedirectError(null);
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      setIsAuthModalOpen(false);
+    } catch (err: any) {
+      console.error('[Firebase Auth Email Sign-In Error]', {
+        code: err?.code,
+        message: err?.message,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+      });
+      throw err;
+    }
   };
 
   const registerWithEmail = async (displayName: string, email: string, password: string) => {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-    if (displayName.trim()) {
-      await updateProfile(cred.user, { displayName: displayName.trim() });
-    }
+    setAuthRedirectError(null);
     try {
-      await sendEmailVerification(cred.user);
-    } catch {
-      // ignore verification send hiccup
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (displayName.trim()) {
+        await updateProfile(cred.user, { displayName: displayName.trim() });
+      }
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // ignore verification send hiccup
+      }
+      setIsAuthModalOpen(false);
+    } catch (err: any) {
+      console.error('[Firebase Auth Email Register Error]', {
+        code: err?.code,
+        message: err?.message,
+        hostname: typeof window !== 'undefined' ? window.location.hostname : '',
+      });
+      throw err;
     }
-    setIsAuthModalOpen(false);
   };
 
   const resendVerificationEmail = async () => {
@@ -597,7 +701,10 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     accountModalTab,
     openAccountModal,
     closeAccountModal,
+    authRedirectError,
+    clearAuthRedirectError,
     signInWithGoogle,
+    signInWithGoogleRedirect,
     signInWithEmail,
     registerWithEmail,
     resendVerificationEmail,
