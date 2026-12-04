@@ -25,11 +25,29 @@
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;500;600;700;800&family=Amiri:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
   </head>
   <body class="bg-slate-950 text-slate-100 font-sans antialiased selection:bg-emerald-700 selection:text-white" style="background-color:#020617;color:#f1f5f9;">
-    <div id="root"></div>
+    <div id="root">
+      <div id="adli-boot-loader" dir="rtl" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Cairo,sans-serif;text-align:center;">
+        <div>
+          <div style="width:42px;height:42px;margin:0 auto 14px;border:3px solid rgba(16,185,129,0.2);border-top-color:#10b981;border-radius:50%;animation:adliSpin 0.9s linear infinite;"></div>
+          <div style="font-size:16px;font-weight:700;color:#f8fafc;margin-bottom:6px;">المستشار العدلي الذكي</div>
+          <div style="font-size:13px;color:#94a3b8;">جاري تحميل المنصة...</div>
+        </div>
+      </div>
+      <style>@keyframes adliSpin{to{transform:rotate(360deg)}}</style>
+    </div>
     <script>
+      window.__adliAppMounted = false;
       window.__adliHardReset = function () {
-        var finish = function () { location.reload(); };
+        var finish = function () {
+          try {
+            var baseUrl = location.origin + location.pathname;
+            location.replace(baseUrl + '?refresh=' + Date.now());
+          } catch (e) {
+            location.reload();
+          }
+        };
         try {
+          try { sessionStorage.clear(); } catch (e) {}
           var jobs = [];
           if ('serviceWorker' in navigator) {
             jobs.push(
@@ -50,12 +68,78 @@
           finish();
         }
       };
-      window.addEventListener('error', function () {
+
+      // Proactively check for SW updates immediately even before main JS loads
+      if ('serviceWorker' in navigator) {
+        try {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            regs.forEach(function (r) {
+              try { r.update(); } catch (e) {}
+            });
+          }).catch(function () {});
+        } catch (e) {}
+      }
+
+      window.__adliShowBootError = function (detail) {
+        if (window.__adliAppMounted) return;
         var root = document.getElementById('root');
-        if (root && !root.hasChildNodes()) {
-          root.innerHTML = '<div dir="rtl" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Cairo,sans-serif;text-align:center;"><div><h2 style="margin-bottom:8px;">تعذر تحميل التطبيق</h2><p style="color:#94a3b8;font-size:14px;margin-bottom:16px;">يرجى تحديث الصفحة للمحاولة مرة أخرى.</p><button onclick="window.__adliHardReset()" style="background:#047857;color:#fff;border:none;padding:10px 20px;border-radius:10px;cursor:pointer;font-weight:bold;">مسح الكاش وإعادة تحميل الصفحة</button></div></div>';
+        if (!root) return;
+        var safeDetail = String(detail || 'تعذر تحميل ملفات التطبيق الأساسية.')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .slice(0, 400);
+        root.innerHTML =
+          '<div dir="rtl" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Cairo,sans-serif;text-align:center;">' +
+            '<div style="max-width:460px;width:100%;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;">' +
+              '<h2 style="margin:0 0 8px;color:#f8fafc;font-size:18px;">تعذر تحميل التطبيق</h2>' +
+              '<p style="color:#94a3b8;font-size:14px;margin:0 0 14px;line-height:1.7;">حدث خطأ أثناء تشغيل النسخة الحالية. اضغط الزر أدناه لمسح الكاش المؤقت وتحميل أحدث نسخة.</p>' +
+              '<div dir="ltr" style="background:#020617;border:1px solid #334155;color:#fda4af;font-family:monospace;font-size:12px;padding:10px 12px;border-radius:10px;margin:0 0 16px;text-align:left;word-break:break-word;">' + safeDetail + '</div>' +
+              '<button onclick="window.__adliHardReset()" style="background:#047857;color:#fff;border:none;padding:10px 22px;border-radius:10px;cursor:pointer;font-weight:bold;font-family:Cairo,sans-serif;font-size:14px;">مسح الكاش وإعادة تحميل الصفحة</button>' +
+            '</div>' +
+          '</div>';
+      };
+
+      window.addEventListener('error', function (event) {
+        if (window.__adliAppMounted) return;
+        // Catch <script type="module"> load errors (which don't bubble)
+        var target = event && event.target;
+        if (target && target.tagName === 'SCRIPT') {
+          var scriptSrc = target.getAttribute('src') || 'module script';
+          window.__adliShowBootError('Failed to fetch script: ' + scriptSrc);
+          return;
         }
+        // Ignore errors coming from third-party browser extensions
+        var src = (event && event.filename) ? String(event.filename) : '';
+        if (src && (src.indexOf('chrome-extension://') === 0 || src.indexOf('moz-extension://') === 0 || src.indexOf('safari-extension://') === 0)) {
+          return;
+        }
+        if (event && event.message) {
+          var loc = src ? (' (' + src + (event.lineno ? ':' + event.lineno : '') + ')') : '';
+          window.__adliShowBootError(event.message + loc);
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (event) {
+        if (window.__adliAppMounted) return;
+        var reason = event && event.reason;
+        var msg = (reason && reason.message) ? reason.message : String(reason || 'Unhandled promise rejection');
+        window.__adliShowBootError(msg);
       });
+
+      setTimeout(function () {
+        if (window.__adliAppMounted) return;
+        var loader = document.getElementById('adli-boot-loader');
+        if (loader && !document.getElementById('adli-slow-reset')) {
+          var btn = document.createElement('button');
+          btn.id = 'adli-slow-reset';
+          btn.type = 'button';
+          btn.textContent = 'تحديث ومسح الكاش المؤقت';
+          btn.style.cssText = 'margin-top:16px;background:#047857;color:#fff;border:none;padding:9px 18px;border-radius:10px;cursor:pointer;font-weight:bold;font-family:Cairo,sans-serif;font-size:13px;';
+          btn.onclick = window.__adliHardReset;
+          loader.firstElementChild.appendChild(btn);
+        }
+      }, 12000);
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

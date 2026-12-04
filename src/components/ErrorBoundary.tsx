@@ -30,6 +30,11 @@ export class ErrorBoundary extends React.Component<
   }
 
   handleReload = () => {
+    const hardReset = (window as unknown as { __adliHardReset?: () => void }).__adliHardReset;
+    if (typeof hardReset === 'function') {
+      hardReset();
+      return;
+    }
     window.location.reload();
   };
 
@@ -46,10 +51,13 @@ export class ErrorBoundary extends React.Component<
             </div>
             <h1 className="text-lg font-bold text-white">تعذر عرض الواجهة بشكل مؤقت</h1>
             <p className="text-xs text-slate-400 leading-relaxed">
-              حدث خلل تقني غير متوقع أثناء تحميل الصفحة. يمكنك إعادة تحميل التطبيق للمتابعة.
+              حدث خلل تقني غير متوقع أثناء تحميل الصفحة. يمكنك مسح الكاش وإعادة تحميل التطبيق للمتابعة.
             </p>
             {this.state.errorMessage && (
-              <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-800/50 rounded-lg p-2.5 break-words">
+              <div
+                dir="ltr"
+                className="text-[11px] font-mono text-rose-300 bg-rose-950/40 border border-rose-800/50 rounded-lg p-2.5 break-words text-left"
+              >
                 {this.state.errorMessage}
               </div>
             )}
@@ -59,7 +67,7 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>إعادة تحميل التطبيق</span>
+              <span>مسح الكاش وإعادة تحميل التطبيق</span>
             </button>
           </div>
         </div>

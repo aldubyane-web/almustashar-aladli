@@ -80,26 +80,48 @@ export default defineConfig(({command, mode}) => {
         registerType: 'autoUpdate',
         injectRegister: 'auto',
         manifest: false,
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'manifest.json',
-          'privacy.html',
-        ],
+        includeAssets: ['manifest.json'],
         workbox: {
-          cacheId: 'almustashar-aladli-v5',
+          cacheId: 'almustashar-aladli-v6',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
-          navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/\.well-known\//, /^\/privacy(\.html)?\/?$/],
+          navigateFallback: null,
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'adli-html-pages-v6',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.origin === self.location.origin && /\.(?:js|css)$/i.test(url.pathname),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'adli-app-assets-v6',
+                networkTimeoutSeconds: 6,
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

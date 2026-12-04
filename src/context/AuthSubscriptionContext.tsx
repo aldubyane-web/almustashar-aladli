@@ -254,6 +254,15 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     const uid = user.uid;
     const unsubscribers: Array<() => void> = [];
 
+    const logSnapshotError = (error: unknown, op: OperationType, path: string) => {
+      try {
+        handleFirestoreError(error, op, path);
+      } catch {
+        // Already logged structured FirestoreErrorInfo; avoid crashing UI tree on external project misconfiguration
+      }
+      setIsProfileLoading(false);
+    };
+
     // User profile & subscription listener
     const profilePath = `users/${uid}`;
     unsubscribers.push(
@@ -268,7 +277,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
           setIsProfileLoading(false);
         },
         (error) => {
-          handleFirestoreError(error, OperationType.GET, profilePath);
+          logSnapshotError(error, OperationType.GET, profilePath);
         }
       )
     );
@@ -295,7 +304,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
           setArchivedDeeds(items);
         },
         (error) => {
-          handleFirestoreError(error, OperationType.LIST, deedsPath);
+          logSnapshotError(error, OperationType.LIST, deedsPath);
         }
       )
     );
@@ -315,7 +324,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
           setArchivedMemoranda(items);
         },
         (error) => {
-          handleFirestoreError(error, OperationType.LIST, memosPath);
+          logSnapshotError(error, OperationType.LIST, memosPath);
         }
       )
     );
@@ -335,7 +344,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
           setArchivedConsultations(items);
         },
         (error) => {
-          handleFirestoreError(error, OperationType.LIST, consultsPath);
+          logSnapshotError(error, OperationType.LIST, consultsPath);
         }
       )
     );
