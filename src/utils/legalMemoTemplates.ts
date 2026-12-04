@@ -32,6 +32,8 @@ export interface LegalMemoOptionMeta {
 export interface DetectedDeedNature {
   isCriminal: boolean;
   isCommercial: boolean;
+  isContracting: boolean;
+  isRealEstate: boolean;
   isLabor: boolean;
   isPersonalStatus: boolean;
   isAdministrative: boolean;
@@ -41,6 +43,36 @@ export interface DetectedDeedNature {
   hasEnforceableFormula: boolean;
   hasExpertReport: boolean;
   natureLabel: string;
+}
+
+/**
+ * يتحقق مما إذا كان المستخدم قد رفع صكاً أو أدخل نصاً/بيانات قضائية حقيقية قبل التوليد،
+ * لمنع إنتاج قوالب افتراضية جوفاء لا علاقة لها بالقضية.
+ */
+export function hasMeaningfulMemoSource(ctx: LegalMemoContext | null | undefined): boolean {
+  if (!ctx) return false;
+  const textCandidates = [
+    ctx.verbatimVerdict,
+    ctx.verbatimFacts,
+    ctx.rawTextExcerpt,
+    ctx.claimsOrCharges,
+    ctx.reasoningSummary,
+    ctx.firstInstanceJudgment,
+  ]
+    .map((v) => cleanOrUndefined(v))
+    .filter(Boolean) as string[];
+
+  if (textCandidates.some((t) => t.length >= 20)) return true;
+
+  const metaCount = [
+    cleanOrUndefined(ctx.caseNumber),
+    cleanOrUndefined(ctx.deedNumber),
+    cleanOrUndefined(ctx.courtName),
+    cleanOrUndefined(ctx.plaintiff),
+    cleanOrUndefined(ctx.defendant),
+  ].filter(Boolean).length;
+
+  return metaCount >= 2;
 }
 
 export function getUserPartyRoleLabel(role?: UserPartyRole): string {
@@ -203,8 +235,22 @@ export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNatu
     .filter(Boolean)
     .join(' \n ');
 
+  // استبعاد عبارة "شرط جزائي / الشرط الجزائي" من التصنيف الجنائي لأنها مصطلح عقدي مدني/تجاري
+  const sanitizedForCriminalCheck = combined.replace(/(?:ال)?شرط\s+(?:ال)?جزائي/gu, '');
+
   const isCriminal =
-    /المحكمة\s+الجزائية|دائرة\s+جزائية|الدائرة\s+الجزائية|قضية\s+جزائية|دعوى\s+جزائية|جزائي|النيابة\s+العامة|المدعي\s+العام|نظام\s+الإجراءات\s+الجزائية|مكافحة\s+المخدرات|الجرائم\s+المعلوماتية|تعزير|إدانة\s+المدعى\s+عليه|عقوبة\s+السجن|بالسجن|منعه\s+من\s+السفر|المنع\s+من\s+السفر|حق\s+عام/u.test(
+    /المحكمة\s+الجزائية|دائرة\s+جزائية|الدائرة\s+الجزائية|قضية\s+جزائية|دعوى\s+جزائية|النيابة\s+العامة|المدعي\s+العام|نظام\s+الإجراءات\s+الجزائية|مكافحة\s+المخدرات|الجرائم\s+المعلوماتية|تعزير|إدانة\s+المدعى\s+عليه|عقوبة\s+السجن|بالسجن|منعه\s+من\s+السفر|المنع\s+من\s+السفر|حق\s+عام|تلبس|محضر\s+القبض|القبض\s+على\s+المتهم/u.test(
+      sanitizedForCriminalCheck
+    );
+  const isContracting =
+    !isCriminal &&
+    /عقد\s+مقاولة|مقاولات|مقاول|أعمال\s+بناء|إنشاء\s+(?:فيلا|مبنى|مشروع)|عيوب\s+تنفيذ|نسبة\s+الإنجاز|مستخلصات|أعمال\s+إنشائية|عظم|تشطيب/u.test(
+      combined
+    );
+  const isRealEstate =
+    !isCriminal &&
+    !isContracting &&
+    /عقد\s+إيجار|إخلاء\s+عقار|أجرة\s+المثل|صك\s+ملكية|إفراغ\s+عقار|دعوى\s+عقارية|عقار/u.test(
       combined
     );
   const isCommercial =
@@ -243,26 +289,32 @@ export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNatu
     Boolean(ctx?.isFinalOrDeadlineExceeded) ||
     isSupreme ||
     hasEnforceableFormula ||
-    /اكتسب\s+الصفة\s+النهائية|اكتسب\s+القطعية|حكم\s+نهائي|حكماً\s+نهائياً|نهائي\s+واجب\s+النفاذ|قطعي|غير\s+قابل\s+للاعتراض/u.test(
+    /اكتسب\s+الصفة\s+النهائية|اكتسب\s+القطعية|مكتسب\s+للقطعية|بمضي\s+المدة|فوات\s+مدة\s+الاعتراض|حكم\s+نهائي|حكماً\s+نهائياً|نهائي\s+واجب\s+النفاذ|قطعي|غير\s+قابل\s+للاعتراض/u.test(
       combined
     );
   const hasExpertReport =
     Boolean(cleanOrUndefined(ctx?.expertReportDetails)) ||
-    /تقرير\s+الخبرة|الخبير\s+المحاسبي|الخبير\s+الهندسي|جهة\s+الخبرة|منصة\s+خبرة|ندب\s+خبير/u.test(
+    /تقرير\s+الخبير|تقرير\s+الخبرة|الخبير\s+المحاسبي|الخبير\s+الهندسي|جهة\s+الخبرة|منصة\s+خبرة|ندب\s+خبير/u.test(
       combined
     );
 
   const domainPart = isCriminal
     ? 'جزائي'
+    : isCommercial && isContracting
+    ? 'تجاري / مقاولات'
     : isCommercial
     ? 'تجاري'
+    : isContracting
+    ? 'حقوقي / عقد مقاولة'
+    : isRealEstate
+    ? 'حقوقي / عقاري'
     : isLabor
     ? 'عمالي'
     : isPersonalStatus
     ? 'أحوال شخصية'
     : isAdministrative
     ? 'إداري (ديوان المظالم)'
-    : 'حقوقي / عام';
+    : 'حقوقي / مدني';
 
   const stagePart = isSupreme
     ? 'صادر عن المحكمة العليا'
@@ -277,12 +329,14 @@ export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNatu
     : isFinal
     ? 'نهائي / مكتسب القطعية'
     : ctx?.isJudgmentDeed
-    ? 'غير ثابت القطعية أو ضمن المدة'
+    ? 'ابتدائي ضمن نطاق الفحص'
     : '';
 
   return {
     isCriminal,
     isCommercial,
+    isContracting,
+    isRealEstate,
     isLabor,
     isPersonalStatus,
     isAdministrative,
@@ -469,15 +523,21 @@ export function evaluateProcedureAndStatuteSuitability(
         'نظام الإجراءات الجزائية',
         'المادة (218) من نظام الإجراءات الجزائية (الإحالة التكميلية لنظام المرافعات الشرعية فيما لم يرد فيه نص وبما لا يتعارض مع طبيعة الدعوى الجزائية)',
       ]
+    : nature.isCommercial && nature.isContracting
+    ? ['نظام المحاكم التجارية', 'نظام المعاملات المدنية (أحكام عقد المقاولة)', 'نظام الإثبات']
     : nature.isCommercial
     ? ['نظام المحاكم التجارية', 'نظام المرافعات الشرعية', 'نظام الإثبات']
+    : nature.isContracting
+    ? ['نظام المعاملات المدنية (أحكام عقد المقاولة والالتزامات التعاقدية)', 'نظام المرافعات الشرعية', 'نظام الإثبات']
+    : nature.isRealEstate
+    ? ['نظام المعاملات المدنية (أحكام الإيجار والملكية)', 'نظام المرافعات الشرعية', 'نظام الإثبات']
     : nature.isLabor
     ? ['نظام العمل', 'نظام المرافعات الشرعية', 'نظام الإثبات']
     : nature.isPersonalStatus
     ? ['نظام الأحوال الشخصية', 'نظام المرافعات الشرعية', 'نظام الإثبات']
     : nature.isAdministrative
     ? ['نظام المرافعات أمام ديوان المظالم']
-    : ['نظام المرافعات الشرعية', 'نظام الإثبات'];
+    : ['نظام المعاملات المدنية', 'نظام المرافعات الشرعية', 'نظام الإثبات'];
 
   if (memoTypeId === 'appeal_brief') {
     if (nature.isSupreme) {
@@ -1125,23 +1185,24 @@ export function generateZeroHallucinationFallbackMemo(params: {
   const respondentName = resolvedPartyRole === 'plaintiff' ? defendant : plaintiff;
   const facts = valueOrPlaceholder(context?.verbatimFacts || context?.rawTextExcerpt);
   const verdict = valueOrPlaceholder(context?.verbatimVerdict);
-  const expert = valueOrPlaceholder(context?.expertReportDetails);
+  const reasoningFromDeed = cleanOrUndefined(context?.reasoningSummary);
+  const expertClean = cleanOrUndefined(context?.expertReportDetails);
   const statutesLine =
     context?.explicitStatutesInDocument && context.explicitStatutesInDocument.length > 0
       ? context.explicitStatutesInDocument.join('، ')
-      : 'لم تُذكر أرقام مواد نظامية صريحة في النص المتاح (تُستكمل من ملف القضية عند الحاجة)';
+      : '';
 
   const evidenceSection =
     context?.evidenceList && context.evidenceList.length > 0
       ? context.evidenceList.map((e, i) => `${i + 1}. ${e}`).join('\n')
-      : `- لم ترد قائمة أدلة مفصّلة في النص المتاح — تُراجع محاضر الجلسات وملف القضية.`;
+      : '';
 
   const formalSection =
     context?.formalDefensesFromAnalysis && context.formalDefensesFromAnalysis.length > 0
       ? context.formalDefensesFromAnalysis
           .map((d, i) => `${i + 1}. ${d.defense} (السند: ${d.legalGround})`)
           .join('\n')
-      : `1. مراجعة الجوانب الشكلية والاختصاص والصفة والمواعيد الإجرائية وفق (${statutoryBasisLine}) وبحسب الثابت في ملف القضية.`;
+      : `1. التحقق من الجوانب الشكلية والاختصاص النوعي والمكاني والصفة والمواعيد الإجرائية وفق (${statutoryBasisLine}) وبحسب الثابت في أوراق القضية رقم (${caseNo}).`;
 
   const substantiveSection =
     context?.substantiveDefensesFromAnalysis && context.substantiveDefensesFromAnalysis.length > 0
@@ -1150,7 +1211,9 @@ export function generateZeroHallucinationFallbackMemo(params: {
           .join('\n')
       : context?.reasoningDefects && context.reasoningDefects.length > 0
       ? context.reasoningDefects.map((d, i) => `${i + 1}. ${d}`).join('\n')
-      : `1. مناقشة وقائع المستند ومطابقتها للأدلة والأسانيد الثابتة في ملف القضية دون الخروج عن النص المرفق.`;
+      : reasoningFromDeed
+      ? `1. مناقشة أسباب الحكم والتكييف الوارد في الصك (${reasoningFromDeed}) ومطابقتها للأدلة والمستندات الثابتة في الملف.`
+      : `1. مناقشة الوقائع الثابتة في المستند ومطابقتها للأسانيد والمستندات الرسمية في ملف القضية دون الخروج عن النص المرفق.`;
 
   const userExtra = cleanOrUndefined(userNotes)
     ? `\nملاحظات وطلبات إضافية من مقدم المذكرة:\n${userNotes?.trim()}\n`
@@ -1191,17 +1254,19 @@ ${formalSection}
 
 ثالثاً: الدفوع الموضوعية والأسانيد المرتبطة بوقائع الدعوى والأدلة:
 ${substantiveSection}
-
-الموقف من الأدلة وتقرير الخبرة والمواد المذكورة في المستند:
-- الأدلة والمستندات الواردة في النص:
-${evidenceSection}
-- ما ورد بشأن تقرير الخبرة: ${expert}
-- المواد النظامية المذكورة صراحة في المستند: ${statutesLine}
-${userExtra}
-رابعاً: الطلبات الختامية:
+${
+  evidenceSection || expertClean || statutesLine
+    ? `\nرابعاً: الموقف من البينات والمستندات الواردة في النص:\n${
+        evidenceSection ? `- الأدلة والمستندات المذكورة في المستند:\n${evidenceSection}\n` : ''
+      }${expertClean ? `- ما ورد بشأن تقرير الخبرة: ${expertClean}\n` : ''}${
+        statutesLine ? `- النصوص/المواد المذكورة في المستند: ${statutesLine}\n` : ''
+      }`
+    : ''
+}${userExtra}
+${evidenceSection || expertClean || statutesLine ? 'خامساً' : 'رابعاً'}: الطلبات الختامية:
 بناءً على ما تقدم من وقائع ودفوع شكلية وموضوعية، نلتمس من فضيلتكم التكرم بالحكم بالآتي:
 ${primaryRequest}
-2. احتياطياً: تمكين مقدم المذكرة من استكمال البينات والمستندات المؤيدة لموقفه أو إحالة ما يستدعي الفحص الفني إلى جهة خبرة محايدة عند الاقتضاء.
+2. احتياطياً: تمكين مقدم المذكرة من استكمال البينات والمستندات المؤيدة لموقفه وفق الثابت في ملف القضية.
 
 والله يحفظكم ويرعاكم ويسدد على طريق الحق خطاكم،،،
 مقدمه/ ${roleLabel}
@@ -1212,19 +1277,79 @@ ${primaryRequest}
 ${MEMO_MANDATORY_DISCLAIMER}`;
   } else if (memoTypeId === 'appeal_brief') {
     const allowedDays = context?.appealDaysAllowed || (context?.isUrgent ? 10 : 30);
-    deadlineAlert =
-      nature.isAppellate || nature.isSupreme
-        ? `تنبيه نظامي حرج: الصك صادر عن ${nature.isSupreme ? 'المحكمة العليا' : 'محكمة الاستئناف'} ولا يُطعن فيه بلائحة استئناف جديدة؛ راجع بدلاً من ذلك مسار النقض أمام المحكمة العليا (${nature.isCriminal ? 'المادة 198 إجراءات جزائية' : 'المادة 193 مرافعات شرعية'}) أو التماس إعادة النظر أو طلب التصحيح/التفسير.`
-        : context?.isFinalOrDeadlineExceeded
-        ? `تنبيه نظامي هام: تشير بيانات الصك إلى تجاوز مدة الاعتراض النظامية (${allowedDays} يوماً) أو اكتساب الحكم القطعية. يُرجى التحقق الفوري من تاريخ استلام الصك عبر منصة ناجز، وفي حال انقضاء المدة يُدرس مسار «التماس إعادة النظر» أو البدائل النظامية الأخرى.`
-        : `تنبيه بالتحقق من المدة النظامية: مدة الاعتراض بطلب الاستئناف هي (${allowedDays}) يوماً تبدأ من اليوم التالي لتسليم نسخة صك الحكم عبر منصة ناجز (${statutoryBasisLine}). يجب التحقق بدقة من تاريخ الاستلام الفعلي والأيام المتبقية قبل الرفع الرسمي.`;
 
-    const defectsList =
-      context?.reasoningDefects && context.reasoningDefects.length > 0
-        ? context.reasoningDefects.map((d, i) => `${i + 1}. ${d}`).join('\n')
-        : `1. مراجعة مواضع القصور في التسبيب أو إغفال الدفوع الجوهرية في حيثيات الصك بمراجعة أصل ملف القضية.`;
+    // إذا كان الحكم نهائياً / مكتسباً للقطعية / استئنافياً / من المحكمة العليا:
+    // نمتنع عن صياغة لائحة استئناف تقليدية ونقدم بياناً نظامياً دقيقاً بحالة الحكم النهائية وبدائله الفعلية
+    if (nature.isFinal || nature.isAppellate || nature.isSupreme) {
+      const finalityCause = nature.isSupreme
+        ? 'صدور الحكم من المحكمة العليا، وهو حكم نهائي بات لا يقبل الاستئناف ولا النقض.'
+        : nature.isAppellate
+        ? 'صدور الحكم من محكمة الاستئناف؛ ولا يجوز نظاماً تقديم لائحة استئناف جديدة أمام محكمة الاستئناف على حكم استئنافي.'
+        : 'اكتساب الحكم الصفة النهائية / القطعية (بمضي مدة الاعتراض النظامية أو لتذييله بالقطعية/الصيغة التنفيذية وفق ما ورد في الصك).';
 
-    draftText = `بسم الله الرحمن الرحيم
+      deadlineAlert = `تنبيه نظامي ملزم: تعذّر صياغة لائحة استئناف تقليدية لأن الصك رقم (${deedNo}) ${finalityCause} راجع البدائل النظامية الملائمة لطبيعة القضية (${nature.natureLabel}) المفصلة أدناه.`;
+
+      const alternatives = buildStandardPostDeadlineAlternatives(nature.isCriminal);
+      independentAdvisoryNotes = {
+        show: true,
+        title: 'بيان الحالة النظامية للحكم النهائي والبدائل الإجرائية المتاحة بدلاً من الاستئناف',
+        summary: `بناءً على قراءة الصك رقم (${deedNo}) في القضية رقم (${caseNo}) الصادر من ${court}، تبين أن حالته (${nature.natureLabel})؛ ولذلك أوقفت المنظومة صياغة اعتراض استئنافي تقليدي وعرضت لك الآثار النظامية والبدائل الملائمة لطبيعة قضيتك:`,
+        alternatives,
+      };
+
+      draftText = `بسم الله الرحمن الرحيم
+
+[بيان وتنبيه نظامي — عدم ملاءمة لائحة الاستئناف التقليدية لحالة الحكم النهائية]
+
+أولاً: خلاصة بيانات الصك كما وردت في المستند المرفق:
+- رقم الصك: (${deedNo}) | رقم القضية: (${caseNo}) | تاريخ الصك: (${hijriDate})
+- المحكمة والدائرة المصدرة: ${court} — ${circuit}
+- طبيعة القضية ودرجة الحكم: ${nature.natureLabel}
+- المدعي: ${plaintiff}
+- المدعى عليه: ${defendant}
+- منطوق الحكم حرفياً:
+"${verdict}"
+${comprehensiveSummaryBlock ? `\nبيانات إجرائية إضافية من الصك:\n${comprehensiveSummaryBlock}` : ''}
+${expertClean ? `\nما ورد بشأن تقرير الخبرة في الصك:\n${expertClean}` : ''}
+${reasoningFromDeed ? `\nخلاصة الأسباب الواردة في الصك:\n${reasoningFromDeed}` : ''}
+
+ثانياً: سبب عدم صياغة لائحة استئناف تقليدية والآثار النظامية المترتبة على نهائية الحكم:
+- ${finalityCause}
+- الأثر النظامي: يحوز الحكم النهائي حجية الأمر المقضي ويصبح قابلاً للتنفيذ الجبري (ولا تقبل المحكمة لائحة استئناف عادية بعد اكتساب القطعية أو بعد صدور حكم الاستئناف).
+- ملاحظة تحقق لازمة: في حال كان ثبوت القطعية مبنياً على تاريخ الصك فقط دون وجود تاريخ استلام في النص، يُتحقق أولاً من تاريخ التبليغ/استلام النسخة في بوابة ناجز (${receiptDate}).
+
+ثالثاً: المسارات والبدائل النظامية المتاحة وفق طبيعة الصك (${nature.natureLabel}):
+${alternatives
+  .map(
+    (alt, idx) =>
+      `${idx + 1}. ${alt.title} (${alt.statutoryBasis}):\n   ${alt.guidance}`
+  )
+  .join('\n\n')}
+${
+  detectedAmbiguities.length > 0
+    ? `\nرابعاً: مواضع إيضاح أو تحقق مستخرجة من نص الصك نفسه:\n${detectedAmbiguities
+        .map((a, idx) => `${idx + 1}. ${a.topic}: ${a.detailsFromDeed} — (يلزم التحقق من: ${a.verificationNeeded})`)
+        .join('\n')}`
+    : ''
+}${userExtra}
+
+---
+${MEMO_MANDATORY_DISCLAIMER}`;
+    } else {
+      deadlineAlert = `تنبيه بالتحقق من المدة النظامية: مدة الاعتراض بطلب الاستئناف هي (${allowedDays}) يوماً تبدأ من اليوم التالي لتسليم نسخة صك الحكم عبر منصة ناجز (${statutoryBasisLine}). يجب التحقق بدقة من تاريخ الاستلام الفعلي والأيام المتبقية قبل الرفع الرسمي.`;
+
+      const defectsList =
+        context?.reasoningDefects && context.reasoningDefects.length > 0
+          ? context.reasoningDefects.map((d, i) => `${i + 1}. ${d}`).join('\n')
+          : reasoningFromDeed
+          ? `1. مراجعة الأسباب التي بنى عليها الحكم قضاءه (${reasoningFromDeed}) وبيان أوجه القصور في التسبيب أو عدم الرد على الدفوع الجوهرية الثابتة في أوراق القضية.`
+          : `1. مراجعة مواضع القصور في التسبيب أو إغفال الدفوع الجوهرية في حيثيات الصك بمراجعة أصل ملف القضية.`;
+
+      const appealOutcomeRequest = nature.isCriminal
+        ? `2. وفي الموضوع: نقض وإلغاء الحكم المعترض عليه رقم (${deedNo})، والقضاء مجدداً بما يحقق العدالة وفق الثابت في الأوراق وأحكام نظام الإجراءات الجزائية.`
+        : `2. وفي الموضوع: نقض وإلغاء الحكم المعترض عليه رقم (${deedNo})، والقضاء مجدداً بما يوافق الثابت في العقد والمستندات وأحكام (${statutoryBasisLine}).`;
+
+      draftText = `بسم الله الرحمن الرحيم
 
 ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء محكمة الاستئناف الموقرة — الدائرة الاستئنافية المختصة — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
@@ -1239,25 +1364,27 @@ ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء محك�
 [تنبيه نظامي بشأن المدة]: ${deadlineAlert}
 
 أولاً: من حيث الشكل (القبول الشكلي):
-صدر صك الحكم محل الاعتراض برقم (${deedNo}) وتاريخ (${hijriDate})، وجرى استلام نسخته بتاريخ (${receiptDate}). ولما كان السند النظامي للاعتراض هو (${statutoryBasisLine}) بمدة نظامية قدرها (${allowedDays} يوماً)، فإننا نلتمس قبول الاعتراض شكلاً بعد التحقق من تاريخ التبليغ في بوابة ناجز.
+صدر صك الحكم الابتدائي محل الاعتراض برقم (${deedNo}) وتاريخ (${hijriDate}) من ${court} (${circuit})، وجرى استلام نسخته بتاريخ (${receiptDate}). ولما كان السند النظامي للاعتراض هو (${statutoryBasisLine}) بمدة نظامية قدرها (${allowedDays} يوماً)، فإننا نلتمس قبول الاعتراض شكلاً بعد التحقق من تاريخ التبليغ في بوابة ناجز.
 
 ثانياً: منطوق الحكم المعترض عليه (حرفياً كما ورد في الصك):
 "${verdict}"
 ${comprehensiveSummaryBlock ? `\nبيانات مكملة مستخرجة من الصك:\n${comprehensiveSummaryBlock}` : ''}
 
-ثالثاً: ملخص الوقائع كما وردت في الصك:
+ثالثاً: ملخص الوقائع والأسباب كما وردت في الصك:
 ${facts}
+${reasoningFromDeed ? `\nأسباب الحكم الواردة في الصك:\n${reasoningFromDeed}` : ''}
+${expertClean ? `\nما ورد في الصك بشأن تقرير الخبرة:\n${expertClean}` : ''}
 
 رابعاً: أسباب الاعتراض ومواضع القصور في التسبيب والحيثيات:
 ${defectsList}
-- المواد النظامية المذكورة في الصك محل المراجعة: ${statutesLine}
-- ما ورد بشأن تقرير الخبرة والأدلة: ${expert}
+${statutesLine ? `- المواد النظامية المذكورة في الصك محل المراجعة: ${statutesLine}` : ''}
+${evidenceSection ? `- الأدلة والمستندات المشار إليها في الصك:\n${evidenceSection}` : ''}
 ${userExtra}
 خامساً: طلبات المستأنِف:
-بناءً على ما تقدم من أسباب ومطاعن، نلتمس من أصحاب الفضيلة الحكم بالآتي:
-1. قبول الاعتراض شكلاً لتقديمه ضمن الميعاد النظامي.
-2. وفي الموضوع: نقض وإلغاء الحكم المعترض عليه رقم (${deedNo})، والقضاء مجدداً بما يحقق العدالة وفق الثابت في الأوراق.
-3. احتياطياً: إعادة القضية إلى الدائرة الابتدائية لاستيفاء التحقيق والرد على الدفوع الجوهرية.
+بناءً على ما تقدم من وقائع وأسباب ومطاعن، نلتمس من أصحاب الفضيلة الحكم بالآتي:
+1. قبول الاعتراض بطلب الاستئناف شكلاً لتقديمه ضمن الميعاد النظامي.
+${appealOutcomeRequest}
+3. احتياطياً: إعادة القضية إلى الدائرة الابتدائية لاستيفاء التحقيق والرد على الدفوع الجوهرية${expertClean ? ' ومناقشة الملاحظات على تقرير الخبرة' : ''}.
 
 والله يحفظكم ويرعاكم ويسدد خطاكم،،،
 مقدمه/ ${roleLabel}
@@ -1266,6 +1393,7 @@ ${userExtra}
 
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
+    }
   } else if (memoTypeId === 'reconsideration_petition') {
     const userProvidedReason = cleanOrUndefined(reconsiderationReasonInput);
     const hasReason = Boolean(userProvidedReason);
@@ -1358,7 +1486,7 @@ ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circu
 
 أولاً: خلاصة ما ورد في المستند بشأن الوقائع وتقرير الخبرة:
 - الوقائع الواردة في المستند: ${facts}
-- ما ورد بشأن تقرير الخبرة: ${expert}
+- ما ورد بشأن تقرير الخبرة: ${expertClean || MEMO_MISSING_PLACEHOLDER}
 ${comprehensiveSummaryBlock ? `\nبيانات مكملة من المستند:\n${comprehensiveSummaryBlock}` : ''}
 
 ثانياً: الملاحظات الفنية والنظامية على تقرير الخبرة (وفق نظام الإثبات المواد 110 - 122):

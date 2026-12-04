@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -10,6 +10,7 @@ import {
   FileCheck2,
   FileSignature,
   FileText,
+  FileUp,
   Gavel,
   Info,
   Loader2,
@@ -29,11 +30,13 @@ import {
 } from '../types/legal';
 import {
   buildMemoContextFromDeedJson,
+  detectDeedNature,
   evaluateProcedureAndStatuteSuitability,
   generateZeroHallucinationFallbackMemo,
   getDefaultClientRoleForParty,
   getRecommendedMemoType,
   getUserPartyRoleLabel,
+  hasMeaningfulMemoSource,
   LEGAL_MEMO_OPTIONS,
   MEMO_MANDATORY_DISCLAIMER,
   MEMO_MISSING_PLACEHOLDER,
@@ -41,7 +44,10 @@ import {
 import { analyzeDeedTextToStructuredResult } from '../utils/clientDeedAnalyzer';
 import { SEVEN_RECONSIDERATION_GROUNDS } from '../utils/saudiDeadlineChecker';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
-import { draftLegalMemorandumClient } from '../utils/geminiClientService';
+import {
+  analyzeJudgmentDeedClient,
+  draftLegalMemorandumClient,
+} from '../utils/geminiClientService';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 interface LegalMemorandaStudioProps {
@@ -72,6 +78,10 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
   const [roleTouched, setRoleTouched] = useState(false);
   const [userNotes, setUserNotes] = useState('');
   const [manualSourceText, setManualSourceText] = useState('');
+  const [uploadedFileContext, setUploadedFileContext] = useState<LegalMemoContext | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [isReadingFile, setIsReadingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [reconsiderationReasonInput, setReconsiderationReasonInput] = useState('');
   const [knowledgeDateInput, setKnowledgeDateInput] = useState('');
 
@@ -95,6 +105,8 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
       setDraftResult(null);
       setEditableText('');
       setManualSourceText('');
+      setUploadedFileContext(null);
+      setUploadedFileName(null);
       setUserNotes('');
       setReconsiderationReasonInput('');
       setKnowledgeDateInput('');
@@ -143,6 +155,7 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
 
   const effectiveContext: LegalMemoContext | null = useMemo(() => {
     if (context) return { ...context, userPartyRole: partyRole };
+    if (uploadedFileContext) return { ...uploadedFileContext, userPartyRole: partyRole };
     if (manualSourceText.trim()) {
       const trimmed = manualSourceText.trim();
       const parsedManual = analyzeDeedTextToStructuredResult(trimmed, {
@@ -163,12 +176,72 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
       };
     }
     return null;
-  }, [context, manualSourceText, partyRole]);
+  }, [context, uploadedFileContext, manualSourceText, partyRole]);
+
+  const hasValidSource = useMemo(
+    () => hasMeaningfulMemoSource(effectiveContext),
+    [effectiveContext]
+  );
+
+  const detectedNature = useMemo(
+    () => (hasValidSource ? detectDeedNature(effectiveContext) : null),
+    [hasValidSource, effectiveContext]
+  );
 
   const liveSuitability = useMemo(
-    () => (effectiveContext ? evaluateProcedureAndStatuteSuitability(selectedType, effectiveContext) : null),
-    [effectiveContext, selectedType]
+    () =>
+      hasValidSource && effectiveContext
+        ? evaluateProcedureAndStatuteSuitability(selectedType, effectiveContext)
+        : null,
+    [hasValidSource, effectiveContext, selectedType]
   );
+
+  const handleUploadDeedInStudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsReadingFile(true);
+    setErrorMessage(null);
+    setDraftResult(null);
+    setEditableText('');
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          resolve(dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] : dataUrl);
+        };
+        reader.onerror = () => reject(new Error('تعذرت قراءة الملف المرفوع.'));
+        reader.readAsDataURL(file);
+      });
+
+      const mimeType =
+        file.type ||
+        (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+
+      const outcome = await analyzeJudgmentDeedClient({
+        file,
+        fileBase64: base64,
+        mimeType,
+        fileName: file.name,
+        userPartyRole: partyRole,
+      });
+
+      const built = buildMemoContextFromDeedJson(outcome.result, partyRole);
+      built.sourceLabel = `صك مرفوع مباشرة: ${file.name}`;
+      setUploadedFileContext(built);
+      setUploadedFileName(file.name);
+      setSelectedType(getRecommendedMemoType(built));
+    } catch (err: any) {
+      setErrorMessage(
+        err?.message ||
+          'تعذر استخراج بيانات الملف المرفوع؛ يمكنك لصق نص الصك يدوياً في الخانة أدناه.'
+      );
+    } finally {
+      setIsReadingFile(false);
+    }
+  };
 
   const handleSelectMemoType = (typeId: LegalMemoCategoryId) => {
     setSelectedType(typeId);
@@ -177,6 +250,15 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
 
   const handleGenerate = async (overrideType?: LegalMemoCategoryId) => {
     if (!checkCanUseSubscriberFeature('صياغة المذكرات واللوائح')) {
+      return;
+    }
+
+    if (!hasValidSource || !effectiveContext) {
+      setDraftResult(null);
+      setEditableText('');
+      setErrorMessage(
+        'يرجى أولاً رفع صك الحكم (PDF أو صورة) أو لصق نص الصك ووقائع قضيتك في خانة المستند أعلاه؛ لا تُولّد المنظومة قوالب جاهزة دون بيانات القضية الفعلية.'
+      );
       return;
     }
 
@@ -325,8 +407,8 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
         </div>
       )}
 
-      {/* Linked Analysis Context Banner (or Manual Source Input when standalone) */}
-      {context ? (
+      {/* Linked Analysis Context Banner (or Required Manual Source Input + Direct Upload when standalone) */}
+      {context || uploadedFileContext ? (
         <div
           className={`rounded-2xl p-4 border flex flex-col md:flex-row md:items-center justify-between gap-3 ${
             isFinalOrExceeded
@@ -338,51 +420,119 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-bold">
                 <FileCheck2 className="w-3.5 h-3.5" />
-                <span>مرتبط تلقائياً بـ: {context.sourceLabel}</span>
+                <span>مرتبط تلقائياً بـ: {(context || uploadedFileContext)?.sourceLabel}</span>
               </span>
-              {context.caseClassification && (
-                <span className="px-2.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-amber-300 text-[11px] font-semibold">
-                  التصنيف: {context.caseClassification}
+              {detectedNature && (
+                <span className="px-2.5 py-0.5 rounded-md bg-slate-900 border border-amber-600/40 text-amber-300 text-[11px] font-semibold">
+                  طبيعة الصك: {detectedNature.natureLabel}
                 </span>
               )}
-              {context.caseNumber && (
+              {(context || uploadedFileContext)?.caseNumber && (
                 <span className="px-2.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-200 text-[11px] font-mono">
-                  قضية رقم: {context.caseNumber}
+                  قضية رقم: {(context || uploadedFileContext)?.caseNumber}
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              {context.courtName ? `المحكمة: ${context.courtName}` : 'المحكمة: [تُستكمل من ملف القضية]'}
-              {context.hijriDate ? ` • التاريخ: ${context.hijriDate}` : ''}
-              {context.deadlineStatusLabel ? ` • الموقف: ${context.deadlineStatusLabel}` : ''}
+              {(context || uploadedFileContext)?.courtName
+                ? `المحكمة: ${(context || uploadedFileContext)?.courtName}`
+                : 'المحكمة: [تُستكمل من ملف القضية]'}
+              {(context || uploadedFileContext)?.hijriDate
+                ? ` • التاريخ: ${(context || uploadedFileContext)?.hijriDate}`
+                : ''}
+              {(context || uploadedFileContext)?.deadlineStatusLabel
+                ? ` • الموقف: ${(context || uploadedFileContext)?.deadlineStatusLabel}`
+                : ''}
             </p>
           </div>
 
-          {isFinalOrExceeded && (
-            <div className="shrink-0 flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-900/40 border border-rose-500/50 text-xs text-rose-200 font-bold">
-              <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0" />
-              <span>الحكم قطعي / تجاوز مدة الاعتراض — أُبرز خيار «التماس إعادة النظر»</span>
-            </div>
-          )}
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {isFinalOrExceeded && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-900/40 border border-rose-500/50 text-xs text-rose-200 font-bold">
+                <ShieldAlert className="w-4 h-4 text-rose-300 shrink-0" />
+                <span>الحكم قطعي / نهائي — راجع البدائل النظامية</span>
+              </div>
+            )}
+            {uploadedFileContext && !context && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadedFileContext(null);
+                  setUploadedFileName(null);
+                  setDraftResult(null);
+                  setEditableText('');
+                }}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                رفع صك آخر
+              </button>
+            )}
+          </div>
         </div>
       ) : (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+        <div className="bg-slate-900/90 border border-amber-700/40 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-emerald-400" />
-              <span>نص المستند أو وقائع القضية (اختياري — للالتزام بها حرفياً دون تحريف):</span>
+            <label className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+              <BookOpen className="w-4 h-4 text-amber-400" />
+              <span>نص الصك أو المستند القضائي (مطلوب لبناء المذكرة على وقائع قضيتك الفعلية):</span>
             </label>
-            <span className="text-[11px] text-slate-400">
-              عند تحليل صك أو محضر أولاً، تُربط البيانات هنا تلقائياً
-            </span>
+            <div className="flex items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                onChange={handleUploadDeedInStudio}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isReadingFile}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                {isReadingFile ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جارٍ قراءة الصك...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileUp className="w-3.5 h-3.5" />
+                    <span>رفع ملف الصك (PDF أو صورة)</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
+
           <textarea
-            rows={4}
+            rows={5}
             value={manualSourceText}
-            onChange={(e) => setManualSourceText(e.target.value)}
-            placeholder="الصق هنا نص صك الحكم أو لائحة الدعوى أو تقرير الخبرة (أو اتركه فارغاً لتوليد مسودة نظامية منضبطة بخانات الاستكمال من ملف القضية)..."
+            onChange={(e) => {
+              setManualSourceText(e.target.value);
+              if (errorMessage) setErrorMessage(null);
+            }}
+            placeholder="الصق هنا نص صك الحكم أو لائحة الدعوى أو تقرير الخبرة (رقم الصك والقضية، المحكمة، الأطراف، الوقائع، الأسباب، المنطوق، وحالة القطعية) — أو اضغط على «رفع ملف الصك» أعلاه..."
             className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none p-3 text-xs sm:text-sm text-slate-100 leading-relaxed resize-y"
           />
+
+          {detectedNature ? (
+            <div className="flex items-center gap-2 flex-wrap text-[11px] text-emerald-300">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                تم التعرف تلقائياً على المستند ({detectedNature.natureLabel}) — ستُبنى المذكرة على وقائعه فقط.
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-[11px] text-amber-300/95">
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {uploadedFileName
+                  ? `الملف المحدد: ${uploadedFileName}`
+                  : 'أدخل نص الصك أو ارفعه أولاً؛ لن يتم توليد أي قالب افتراضي بدون بيانات قضيتك الحقيقية.'}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

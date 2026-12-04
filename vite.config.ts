@@ -56,7 +56,7 @@ export default defineConfig(({command}) => {
         manifest: false,
         includeAssets: ['manifest.json'],
         workbox: {
-          cacheId: 'almustashar-aladli-v8',
+          cacheId: 'almustashar-aladli-v9',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
@@ -69,7 +69,7 @@ export default defineConfig(({command}) => {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'adli-html-pages-v8',
+                cacheName: 'adli-html-pages-v9',
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 10,
@@ -85,7 +85,7 @@ export default defineConfig(({command}) => {
                 url.origin === self.location.origin && /\.(?:js|css)$/i.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'adli-app-assets-v8',
+                cacheName: 'adli-app-assets-v9',
                 networkTimeoutSeconds: 6,
                 expiration: {
                   maxEntries: 30,

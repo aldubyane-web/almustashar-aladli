@@ -54,7 +54,10 @@ import { useAuthSubscription } from './context/AuthSubscriptionContext';
 import { ArchivedDeedRecord } from './types/subscription';
 import { ActiveDeedChatContext, AnalysisResult, DetailedDeedAnalysis, UserPartyRole } from './types/legal';
 import { generateSaudiLegalAnalysisFallback } from './utils/fallbackLegalAnalyzer';
-import { buildMemoContextFromAnalysis } from './utils/legalMemoTemplates';
+import {
+  buildMemoContextFromAnalysis,
+  buildMemoContextFromDeedJson,
+} from './utils/legalMemoTemplates';
 import { normalizeAnalysisResult } from './utils/deedNormalization';
 import { analyzeGeneralDocumentClient } from './utils/geminiClientService';
 import { printJudicialDocument } from './utils/wordExport';
@@ -525,10 +528,38 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
           </div>
         )}
 
-        {/* 1c. Standalone Integrated Legal Memoranda & Briefs Drafting Studio */}
+        {/* 1c. Standalone Integrated Legal Memoranda & Briefs Drafting Studio (auto-linked to active analyzed deed if present) */}
         {!analysis && viewMode === 'memo_studio' && (
           <div className="space-y-4">
-            <LegalMemorandaStudio context={null} />
+            <LegalMemorandaStudio
+              context={
+                activeDeedChatContext?.structuredAnalysis
+                  ? buildMemoContextFromDeedJson(
+                      activeDeedChatContext.structuredAnalysis,
+                      activeDeedChatContext.userPartyRole
+                    )
+                  : activeDeedChatContext
+                  ? {
+                      sourceLabel: `صك محلل: ${activeDeedChatContext.fileName || activeDeedChatContext.deedNumber || 'الصك النشط'}`,
+                      userPartyRole: activeDeedChatContext.userPartyRole,
+                      caseNumber: activeDeedChatContext.caseNumber,
+                      deedNumber: activeDeedChatContext.deedNumber,
+                      courtName: activeDeedChatContext.courtName,
+                      circuitName: activeDeedChatContext.circuitName,
+                      caseClassification: activeDeedChatContext.caseType,
+                      hijriDate: activeDeedChatContext.hijriDate,
+                      plaintiff: activeDeedChatContext.plaintiff,
+                      defendant: activeDeedChatContext.defendant,
+                      verbatimVerdict: activeDeedChatContext.verbatimVerdict,
+                      verbatimFacts: activeDeedChatContext.deedFullText || activeDeedChatContext.textAnalysisSummary || undefined,
+                      rawTextExcerpt: activeDeedChatContext.deedFullText || activeDeedChatContext.textAnalysisSummary || undefined,
+                      deadlineStatusLabel: activeDeedChatContext.deadlineStatusLabel,
+                      isJudgmentDeed: true,
+                      isFinalOrDeadlineExceeded: Boolean(activeDeedChatContext.isFinalOrDeadlineExceeded),
+                    }
+                  : null
+              }
+            />
             <DisclaimerBanner />
           </div>
         )}
@@ -812,32 +843,32 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
                   defenseStrategy={analysis.defenseStrategy}
                 />
 
-                {/* Appeal Brief Drafter for Defendant and Family */}
+                {/* Dynamic Appeal / Post-Judgment Brief Drafter */}
                 <div className="p-4 bg-gradient-to-r from-amber-950/40 via-slate-900 to-emerald-950/40 border border-amber-600/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
                         <Scale className="w-4 h-4 text-amber-400" />
-                        <span>مساندة أهل المدعى عليه: الطعن في الحكم الاستئنافي</span>
+                        <span>صائغ اللائحة الاعتراضية أو بيان الحالة النهائية للصك</span>
                       </span>
                       <span className="text-[10px] bg-amber-500/20 text-amber-200 border border-amber-500/30 px-2 py-0.2 rounded-full font-semibold">
                         مهيأ لمنصة ناجز و Word
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-300">
-                      صياغة لائحة اعتراضية استئنافية متكاملة تتضمن رصد القصور في التسبيب والفساد في الاستدلال، مع موجبات الرأفة وخلو السوابق ووقف التنفيذ.
+                      صياغة ديناميكية مبنية حصراً على وقائع وأسباب ومنطوق المستند المرفق، مع التكيف التلقائي مع نوع القضية ودرجة الحكم وحالة القطعية.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => {
-                      if (!checkCanUseSubscriberFeature('لائحة الاعتراض للمدعى عليه')) return;
+                      if (!checkCanUseSubscriberFeature('صياغة المذكرات واللوائح')) return;
                       setIsDefendantAppealModalOpen(true);
                     }}
                     className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-emerald-700 hover:from-amber-500 hover:to-emerald-600 text-white font-bold text-xs flex items-center gap-1.5 transition-all shrink-0 shadow-md border border-amber-400/30"
                   >
                     <Gavel className="w-3.5 h-3.5 text-amber-200" />
-                    <span>توليد لائحة الاعتراض للمدعى عليه</span>
+                    <span>توليد لائحة اعتراض مبنية على الصك</span>
                   </button>
                 </div>
 

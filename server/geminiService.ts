@@ -1047,10 +1047,20 @@ export async function generateAppealBriefOnServer(params: {
   focusDefects?: string;
 }): Promise<string | null> {
   const deed = params.detailedDeed || {};
-  const courtName = deed.courtName || 'المحكمة الابتدائية';
-  const deedNumber = deed.deedNumber || deed.originalCaseNumber || 'المرفق بالأوراق';
-  const circuitType = deed.circuitType || 'تجارية أو جزائية أو عامة';
-  const verdictText = deed.verdict?.pronouncedText || 'منطوق الحكم الصادر';
+  const courtName = deed.courtName || '(غير مذكور في نص الصك المرفق)';
+  const deedNumber = deed.deedNumber || deed.originalCaseNumber || '(غير مذكور في نص الصك المرفق)';
+  const circuitType = deed.circuitType || deed.legalQualification?.disputeNature || '(غير محدد)';
+  const verdictText = deed.verdict?.pronouncedText || '(غير مذكور في نص الصك المرفق)';
+  const claimSummary = deed.caseFacts?.claimSummary || '';
+  const responseSummary = deed.caseFacts?.responseSummary || '';
+  const expertAssessment = deed.reasoningAudit?.expertReportAssessment || '';
+  const finalityStatus =
+    deed.currentStanding?.status || deed.verdict?.executability || deed.appealDeadline?.deadlineNotes || '';
+  const judicialGrounds = Array.isArray(deed.reasoningAndGrounds?.judicialGrounds)
+    ? deed.reasoningAndGrounds.judicialGrounds
+        .map((g: any) => g?.groundText)
+        .filter(Boolean)
+    : [];
   const reasoningDefects = Array.isArray(deed.reasoningAndGrounds?.reasoningDefects)
     ? deed.reasoningAndGrounds.reasoningDefects
     : [];
@@ -1058,24 +1068,36 @@ export async function generateAppealBriefOnServer(params: {
     ? deed.appealStrategicPoints
     : [];
 
+  const plaintiffs = Array.isArray(deed.parties?.plaintiffs)
+    ? deed.parties.plaintiffs.map((p: any) => p?.name).filter(Boolean).join('، ')
+    : deed.parties?.publicProsecutor?.name || '(غير مذكور في نص الصك المرفق)';
+  const defendants = Array.isArray(deed.parties?.defendants)
+    ? deed.parties.defendants.map((p: any) => p?.name).filter(Boolean).join('، ')
+    : '(غير مذكور في نص الصك المرفق)';
+
   const prompt = `
-القاعدة الأساسية الملزمة قبل الصياغة:
-حدد نوع الحكم أولاً من منطوقه ورقمه والمحكمة المصدرة له، ولا تبدأ في صياغة أي لائحة إلا بعد التحديد الدقيق:
-- إذا كان صادراً من المحكمة الابتدائية: هذا حكم ابتدائي، والطريق الصحيح عليه هو لائحة اعتراضية بالاستئناف أمام محكمة الاستئناف.
-- إذا كان صادراً من محكمة الاستئناف: هذا حكم استئنافي، ولا يجوز أبداً صياغة لائحة اعتراضية استئنافية موجهة لمحكمة الاستئناف مرة ثانية؛ الطريق الصحيح هو طلب النقض أمام المحكمة العليا فقط. توقف عن صياغة لائحة استئناف، ونبّه المستخدم، وصحّح له المسار.
-- إذا كان صادراً من المحكمة العليا: هذا حكم نهائي بات لا يقبل أي اعتراض. توقف تماماً ونبّه المستخدم.
+القاعدة الأساسية الملزمة قبل الصياغة (تُطبق ديناميكياً دون قوالب جاهزة):
+1. حدد بدقة طبيعة القضية (مدنية/مقاولات/تجارية/عمالية/أحوال شخصية/إدارية/جزائية) ودرجة الحكم (ابتدائي / استئناف / محكمة عليا / مكتسب القطعية بمضي المدة).
+2. إذا كانت القضية غير جزائية (مثل عقود المقاولات أو الحقوقية أو التجارية أو الأحوال الشخصية): يُمنع منعاً باتاً استخدام مصطلحات أو مواد نظام الإجراءات الجزائية (كالقبض والتفتيش والتلبس والمادة 194 والمادة 204 والبراءة). التزم بالأنظمة السعودية المطابقة لطبيعة النزاع فقط (نظام المعاملات المدنية، نظام المرافعات الشرعية، نظام الإثبات، نظام المحاكم التجارية، إلخ).
+3. إذا كان الحكم قد اكتسب القطعية (بمضي المدة أو بتأييد الاستئناف أو من المحكمة العليا) أو صادراً من محكمة الاستئناف: توقف فوراً عن صياغة لائحة استئناف تقليدية، ونبّه المستخدم بوضوح إلى حالة الحكم النهائية وآثارها والبدائل النظامية المناسبة لطبيعة الصك (النقض أمام المحكمة العليا إن كان استئنافياً ضمن المدة، التماس إعادة النظر، تصحيح/تفسير الحكم، أو المعالجة التنفيذية).
+4. ابنِ الصياغة حصراً على الوقائع والأرقام والأطراف والأدلة وتقرير الخبير والأسباب الواردة في الصك أدناه دون إضافة أي وقائع خارجية، وضع علامة [غير مذكور في المستند - يُستكمل من ملف القضية] لأي بيان ناقص.
 
-بيانات الصك محل الطلب:
-- المحكمة والدائرة مصدرة الحكم: ${courtName} (${deed.circuitName || circuitType})
-- رقم صك الحكم: ${deedNumber} وتاريخه: ${deed.deedDate || 'غير محدد'}
-- رقم القضية الأساسية: ${deed.originalCaseNumber || deedNumber}
-- صفة مقدم الطلب: ${params.appellantRole || 'المستأنف / المحكوم ضده'}
-- منطوق الحكم: "${verdictText}"
-- الثغرات والقصور في التسبيب: ${reasoningDefects.join(' | ')}
-- نقاط الطعن المقترحة: ${strategicPoints.join(' | ')}
-- تركيز إضافي من المستخدم: ${params.focusDefects || 'فحص درجة الحكم أولاً ثم تحديد المسار النظامي الصحيح'}
+بيانات الصك المستخرجة فعلياً:
+- المحكمة والدائرة: ${courtName} (${deed.circuitName || circuitType})
+- رقم الصك: ${deedNumber} | رقم القضية: ${deed.originalCaseNumber || deedNumber} | التاريخ: ${deed.deedDate || '(غير مذكور في نص الصك المرفق)'}
+- المدعي: ${plaintiffs}
+- المدعى عليه: ${defendants}
+- صفة مقدم الطلب: ${params.appellantRole || 'أحد أطراف الدعوى'}
+- حالة النهائية والمدة: ${finalityStatus || '(يلزم التحقق من تاريخ الاستلام في ناجز)'}
+- الوقائع والمطالبات: ${claimSummary || '(غير مذكور)'} ${responseSummary ? `| الرد: ${responseSummary}` : ''}
+- تقرير الخبرة (إن وُجد): ${expertAssessment || 'لم يُذكر تقرير خبرة'}
+- أسباب الحكم الواردة في الصك: ${judicialGrounds.join(' | ') || '(غير مفصّلة)'}
+- منطوق الحكم حرفياً: "${verdictText}"
+- مواضع القصور المرصودة: ${reasoningDefects.join(' | ') || '(تُفحص من أسباب الصك)'}
+- نقاط الطعن المقترحة: ${strategicPoints.join(' | ') || '(وفق وقائع الصك)'}
+- تركيز إضافي من المستخدم: ${params.focusDefects || 'لا يوجد'}
 
-إذا تبين أن الحكم ابتدائي ويقبل الاستئناف، فصُغ لائحة اعتراضية استئنافية سعودية متكاملة (البسملة، الترويسة، القبول الشكلي خلال ${deed.appealDeadline?.daysAllowed || 30} يوماً، الوقائع، أسباب ومطاعن الاستئناف، الطلبات الختامية الجازمة، والخاتمة).`;
+إذا تبين أن الحكم ابتدائي ويقبل الاستئناف، فصُغ لائحة اعتراضية استئنافية سعودية مبنية بالكامل على وقائع هذا الصك وحده (البسملة، الترويسة، القبول الشكلي خلال ${deed.appealDeadline?.daysAllowed || 30} يوماً، الوقائع الفعلية، مناقشة الأسباب وتقرير الخبير إن وُجد، أسباب الاستئناف، الطلبات الختامية، وإخلاء المسؤولية).`;
 
   const text = await generateContentOnServer({
     contents: prompt,

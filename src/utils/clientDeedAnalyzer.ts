@@ -441,8 +441,8 @@ function extractAllMatches(text: string, regex: RegExp, maxItems = 12): string[]
 
 function extractVerbatimVerdict(text: string): string {
   const patterns = [
-    /(?:حكمت\s+الدائرة\s*(?:بما\s+يلي|بالآتي|بـ)?|لذلك\s+حكمت\s+(?:الدائرة|المحكمة)|قررت\s+الدائرة|فقد\s+قضت\s+الدائرة|منطوق\s+الحكم(?:\s+القضائي)?)[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:أفهمت\s+الدائرة|وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|عضو\s+الدائرة|القاضي|مدد\s+الاعتراض|$))/i,
-    /(?:فلهذه\s+الأسباب[\s\S]{0,80}(?:حكمت|قضت|قررت))[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|$))/i,
+    /(?:حكمت\s+الدائرة\s*(?:بما\s+يلي|بالآتي|بـ)?|لذلك\s+حكمت\s+(?:الدائرة|المحكمة)|قررت\s+الدائرة|فقد\s+قضت\s+الدائرة|منطوق\s+الحكم(?:\s+القضائي)?|الحكم\s*:\s*حكمت\s+الدائرة)[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:أفهمت\s+الدائرة|وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|عضو\s+الدائرة|القاضي|مدد\s+الاعتراض)|$)/i,
+    /(?:فلهذه\s+الأسباب[\s\S]{0,80}(?:حكمت|قضت|قررت))[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة)|$)/i,
   ];
   for (const rx of patterns) {
     const m = text.match(rx);
@@ -456,13 +456,39 @@ function extractVerbatimVerdict(text: string): string {
 
 function extractFactsSection(text: string): string {
   const m = text.match(
-    /(?:الوقائع|ملخص\s+الدعوى|تتحصل\s+وقائع\s+هذه\s+الدعوى|تتلخص\s+وقائع)[:：\s]*([\s\S]{25,2200}?)(?=\n\s*(?:الأسباب|التسبيب|وحيث\s+إن|فلهذه\s+الأسباب|حكمت\s+الدائرة|$))/i
+    /(?:الوقائع|ملخص\s+الدعوى|تتحصل\s+وقائع\s+هذه\s+الدعوى|تتلخص\s+وقائع)[:：\s]*([\s\S]{25,2200}?)(?=\n\s*(?:الأسباب|التسبيب|وحيث\s+إن|فلهذه\s+الأسباب|حكمت\s+الدائرة|تقرير\s+الخبير)|$)/i
   );
   if (m && m[1]?.trim().length >= 20) {
     return m[1].trim();
   }
   if (text.length > 40) {
     return text.slice(0, 1200).trim() + (text.length > 1200 ? '...' : '');
+  }
+  return M;
+}
+
+function extractExpertReportSection(text: string): string {
+  const sentences = text
+    .split(/(?<=[\.。\n؛])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 15);
+  const expertLines = sentences.filter((s) =>
+    /تقرير\s+الخبير|تقرير\s+خبرة|الخبير\s+(?:الهندسي|المحاسبي|الفني|المالي)|منصة\s+خبرة|ندب\s+خبير|المكتب\s+الهندسي|تقرير\s+هندسي|تقرير\s+محاسبي|نسبة\s+الإنجاز/u.test(
+      s
+    )
+  );
+  if (expertLines.length > 0) {
+    return expertLines.slice(0, 4).join(' ').slice(0, 900);
+  }
+  return M;
+}
+
+function extractJudicialReasonsSection(text: string): string {
+  const m = text.match(
+    /(?:الأسباب|أسباب\s+الحكم|التسبيب|فبناءً\s+على\s+ما\s+تقدم|ولما\s+كان\s+الثابت)[\s:：]*([\s\S]{25,1800}?)(?=\n\s*(?:منطوق\s+الحكم|الحكم\s*:|حكمت\s+الدائرة|لذلك\s+حكمت|فلهذه\s+الأسباب|أفهمت\s+الدائرة|وبذلك\s+رفعت)|$)/i
+  );
+  if (m && m[1]?.trim().length >= 20) {
+    return m[1].trim();
   }
   return M;
 }
@@ -507,17 +533,26 @@ function extractEvidenceItems(text: string): string[] {
 }
 
 function detectCaseType(text: string): string {
-  if (/المحكمة\s+الجزائية|النيابة\s+العامة|المدعي\s+العام|الحق\s+العام|جريمة|تلبس|سجن|جلد/i.test(text)) {
+  if (/المحكمة\s+الجزائية|النيابة\s+العامة|المدعي\s+العام|الحق\s+العام|جريمة|تلبس|عقوبة\s+السجن|بالسجن|جلد/i.test(text)) {
     return 'جزائية';
   }
-  if (/المحكمة\s+التجارية|سجل\s+تجاري|شركة|توريد|مقاولات|مضاربة|أتعاب\s+محاماة|تجارية/i.test(text)) {
-    return 'تجارية';
+  if (/المحكمة\s+العامة/i.test(text) && /عقد\s+مقاولة|مقاولات|أعمال\s+بناء|إنشاء\s+فيلا|مبنى|عيوب\s+تنفيذ|نسبة\s+الإنجاز/i.test(text)) {
+    return 'حقوقية / عقد مقاولة';
+  }
+  if (/المحكمة\s+التجارية|سجل\s+تجاري|شركة|توريد|مضاربة|أتعاب\s+محاماة|تجارية/i.test(text)) {
+    return /عقد\s+مقاولة|مقاولات/i.test(text) ? 'تجارية / مقاولات' : 'تجارية';
+  }
+  if (/عقد\s+مقاولة|مقاولات|أعمال\s+بناء|عيوب\s+تنفيذ|نسبة\s+الإنجاز/i.test(text)) {
+    return 'حقوقية / عقد مقاولة';
   }
   if (/المحكمة\s+العمالية|عقد\s+عمل|أجور|فصل\s+تعسفي|مكافأة\s+نهاية\s+الخدمة|عمالية/i.test(text)) {
     return 'عمالية';
   }
   if (/الأحوال\s+الشخصية|نفقة|حضانة|زيارة|فسخ\s+نكاح|طلاق|خلع|تركة|قسمة\s+إرث/i.test(text)) {
     return 'أحوال شخصية';
+  }
+  if (/ديوان\s+المظالم|المحكمة\s+الإدارية|قرار\s+إداري/i.test(text)) {
+    return 'إدارية';
   }
   if (/محكمة\s+التنفيذ|سند\s+تنفيذي|منازعة\s+تنفيذ/i.test(text)) {
     return 'تنفيذ';
@@ -1281,6 +1316,8 @@ export function analyzeDeedTextToStructuredResult(
   const caseType = detectCaseType(core.normText);
   const verbatimVerdict = extractVerbatimVerdict(text);
   const facts = extractFactsSection(text);
+  const expertReportExtracted = extractExpertReportSection(text);
+  const judicialReasonsExtracted = extractJudicialReasonsSection(text);
   const claimsOrCharges = extractClaimsOrChargesSummary(text);
   const firstInstanceSummary = extractFirstInstanceSummary(text);
   const appealReasonsAndEffect = extractAppealReasonsAndEffect(text);
@@ -1419,12 +1456,19 @@ export function analyzeDeedTextToStructuredResult(
     },
     تحليل_التسبيب_القضائي: {
       سلامة_الاستدلال_بالمواد:
-        citedArticles.length > 0
-          ? `أشار الصك إلى (${citedArticles.length}) استناد/مادة نظامية؛ يُنصح بمطابقة انطباقها على وقائع الدعوى وأقوال الخصوم.`
-          : 'لم يرد في النص المقروء استشهاد صريح بأرقام مواد نظامية محددة؛ يُفحص ما إذا كان في التسبيب قصور في بيان السند النظامي.',
-      تقييم_تقارير_الخبرة: /تقرير\s+الخبير|تقرير\s+خبرة|خبرة\s+/i.test(text)
-        ? 'وردت إشارة إلى تقرير خبرة في الصك؛ يلزم التحقق من مناقشة الدائرة لملاحظات الأطراف على التقرير.'
-        : M,
+        judicialReasonsExtracted !== M
+          ? `أسباب الحكم الواردة في الصك: ${judicialReasonsExtracted}${
+              citedArticles.length > 0 ? ` — (المواد المستند إليها: ${citedArticles.join('، ')})` : ''
+            }`
+          : citedArticles.length > 0
+            ? `أشار الصك إلى (${citedArticles.length}) استناد/مادة نظامية؛ يُنصح بمطابقة انطباقها على وقائع الدعوى وأقوال الخصوم.`
+            : 'لم يرد في النص المقروء استشهاد صريح بأرقام مواد نظامية محددة؛ يُفحص ما إذا كان في التسبيب قصور في بيان السند النظامي.',
+      تقييم_تقارير_الخبرة:
+        expertReportExtracted !== M
+          ? expertReportExtracted
+          : /تقرير\s+الخبير|تقرير\s+خبرة|خبرة\s+/i.test(text)
+            ? 'وردت إشارة إلى تقرير خبرة في الصك؛ يلزم التحقق من تفاصيله ومناقشة الدائرة لملاحظات الأطراف عليه.'
+            : M,
       نقاط_القوة_في_الحيثيات: [
         verbatimVerdict !== M
           ? 'ورود منطوق حكم محدد يتيح قياس مدى اتساق النتيجة مع الأسباب.'
