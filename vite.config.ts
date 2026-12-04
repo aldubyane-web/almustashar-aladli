@@ -5,15 +5,28 @@ import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function sanitizeBuildApiKey(raw: string | undefined): string {
+  if (!raw) return '';
+  const exact = raw.match(/(?:AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_.-]{20,})/);
+  if (exact) return exact[0];
+  const firstLine =
+    raw
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[`'"]/g, '').trim())
+      .find((line) => line.length > 0 && !line.startsWith('```')) || '';
+  return !/\s/.test(firstLine) ? firstLine : '';
+}
+
 export default defineConfig(({command, mode}) => {
   const env = loadEnv(mode, '.', '');
-  const geminiApiKey = (
+  const geminiApiKey = sanitizeBuildApiKey(
     env.GEMINI_API_KEY ||
-    env.VITE_GEMINI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    ''
-  ).trim();
+      env.VITE_GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      process.env.VITE_GEMINI_API_KEY ||
+      ''
+  );
 
   return {
     base: command === 'build' ? './' : '/',
@@ -77,7 +90,7 @@ export default defineConfig(({command, mode}) => {
           'privacy.html',
         ],
         workbox: {
-          cacheId: 'almustashar-aladli-v4',
+          cacheId: 'almustashar-aladli-v5',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,

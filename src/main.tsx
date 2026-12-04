@@ -7,6 +7,17 @@ import './index.css';
 
 // Automatic PWA Service Worker update & stale cache eviction on new GitHub Pages deployments
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  let hasReloadedForNewSw = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hasReloadedForNewSw) return;
+    const key = 'adli_sw_controller_reload_v5';
+    if (!window.sessionStorage.getItem(key)) {
+      hasReloadedForNewSw = true;
+      window.sessionStorage.setItem(key, '1');
+      window.location.reload();
+    }
+  });
+
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
@@ -14,10 +25,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     },
     onRegisteredSW(_swUrl, registration) {
       if (registration) {
-        // Periodically check for newly deployed versions
+        // Check immediately on load and whenever tab becomes visible
+        registration.update().catch(() => {});
         window.setInterval(() => {
           registration.update().catch(() => {});
-        }, 60 * 60 * 1000);
+        }, 30 * 60 * 1000);
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') {
             registration.update().catch(() => {});

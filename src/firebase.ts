@@ -3,62 +3,130 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import appletFirebaseConfig from '../firebase-applet-config.json';
 
-function pickConfigValue(envVal: unknown, jsonVal: unknown): string {
-  const fromEnv = typeof envVal === 'string' ? envVal.trim() : '';
-  if (fromEnv) return fromEnv;
-  return typeof jsonVal === 'string' ? jsonVal.trim() : '';
+function cleanFirstLine(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const firstNonEmpty = val
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[`'"]/g, '').trim())
+    .find((line) => line.length > 0 && !line.startsWith('```'));
+  return firstNonEmpty || '';
 }
 
-const envProjectId = pickConfigValue(import.meta.env.VITE_FIREBASE_PROJECT_ID, '');
-const envApiKey = pickConfigValue(import.meta.env.VITE_FIREBASE_API_KEY, '');
-const isCustomExternalProject =
-  (Boolean(envProjectId) && envProjectId !== (appletFirebaseConfig.projectId || '').trim()) ||
-  (Boolean(envApiKey) && envApiKey !== (appletFirebaseConfig.apiKey || '').trim());
+function sanitizeFirebaseApiKey(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const exact = val.match(/AIza[0-9A-Za-z_-]{20,}/);
+  if (exact) return exact[0];
+  const line = cleanFirstLine(val);
+  return /^[A-Za-z0-9_.-]{16,120}$/.test(line) ? line : '';
+}
 
-const resolvedProjectId = isCustomExternalProject
-  ? envProjectId
-  : pickConfigValue(envProjectId, appletFirebaseConfig.projectId);
+function sanitizeFirebaseProjectId(val: unknown): string {
+  const line = cleanFirstLine(val);
+  if (!line) return '';
+  const exact = line.match(/^[a-z0-9][a-z0-9-]{3,62}[a-z0-9]$/i);
+  if (exact) return exact[0];
+  const token = line.match(/[a-z0-9][a-z0-9-]{3,62}[a-z0-9]/i);
+  return token ? token[0] : '';
+}
 
-const resolvedFirebaseConfig = {
-  apiKey: isCustomExternalProject
-    ? envApiKey
-    : pickConfigValue(envApiKey, appletFirebaseConfig.apiKey),
-  authDomain: isCustomExternalProject
-    ? pickConfigValue(
-        import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-        resolvedProjectId ? `${resolvedProjectId}.firebaseapp.com` : ''
-      )
-    : pickConfigValue(
-        import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-        appletFirebaseConfig.authDomain
-      ),
-  projectId: resolvedProjectId,
-  storageBucket: isCustomExternalProject
-    ? pickConfigValue(
-        import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-        resolvedProjectId ? `${resolvedProjectId}.firebasestorage.app` : ''
-      )
-    : pickConfigValue(
-        import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-        appletFirebaseConfig.storageBucket
-      ),
-  messagingSenderId: isCustomExternalProject
-    ? pickConfigValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID, '')
-    : pickConfigValue(
-        import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-        appletFirebaseConfig.messagingSenderId
-      ),
-  appId: isCustomExternalProject
-    ? pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, '')
-    : pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, appletFirebaseConfig.appId),
+function sanitizeFirebaseHost(val: unknown): string {
+  const line = cleanFirstLine(val);
+  if (!line) return '';
+  const exact = line.match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i);
+  return exact ? exact[0] : '';
+}
+
+function sanitizeSenderId(val: unknown): string {
+  const line = cleanFirstLine(val);
+  if (!line) return '';
+  const exact = line.match(/\d{6,20}/);
+  return exact ? exact[0] : '';
+}
+
+function sanitizeFirebaseAppId(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const exact = val.match(/\d+:\d+:(?:web|android|ios):[0-9a-zA-Z]+/);
+  return exact ? exact[0] : '';
+}
+
+function sanitizeDatabaseId(val: unknown): string {
+  const line = cleanFirstLine(val);
+  if (!line) return '';
+  return /^[a-zA-Z0-9()_-]{1,128}$/.test(line) ? line : '';
+}
+
+function pickConfigValue(
+  envVal: unknown,
+  jsonVal: unknown,
+  sanitizer: (v: unknown) => string
+): string {
+  const fromEnv = sanitizer(envVal);
+  if (fromEnv) return fromEnv;
+  return sanitizer(jsonVal);
+}
+
+const envProjectId = sanitizeFirebaseProjectId(import.meta.env.VITE_FIREBASE_PROJECT_ID);
+const envApiKey = sanitizeFirebaseApiKey(import.meta.env.VITE_FIREBASE_API_KEY);
+const envAuthDomain = sanitizeFirebaseHost(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN);
+const envStorageBucket = sanitizeFirebaseHost(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET);
+const envMessagingSenderId = sanitizeSenderId(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID);
+const envAppId = sanitizeFirebaseAppId(import.meta.env.VITE_FIREBASE_APP_ID);
+const envDatabaseId = sanitizeDatabaseId(import.meta.env.VITE_FIREBASE_DATABASE_ID);
+
+const hasCompleteCustomProject =
+  Boolean(envProjectId) &&
+  Boolean(envApiKey) &&
+  Boolean(envAppId) &&
+  (envProjectId !== (appletFirebaseConfig.projectId || '').trim() ||
+    envApiKey !== (appletFirebaseConfig.apiKey || '').trim());
+
+const defaultFirebaseConfig = {
+  apiKey: sanitizeFirebaseApiKey(appletFirebaseConfig.apiKey),
+  authDomain: sanitizeFirebaseHost(appletFirebaseConfig.authDomain),
+  projectId: sanitizeFirebaseProjectId(appletFirebaseConfig.projectId),
+  storageBucket: sanitizeFirebaseHost(appletFirebaseConfig.storageBucket),
+  messagingSenderId: sanitizeSenderId(appletFirebaseConfig.messagingSenderId),
+  appId: sanitizeFirebaseAppId(appletFirebaseConfig.appId),
 };
 
-const resolvedFirestoreDatabaseId = isCustomExternalProject
-  ? pickConfigValue(import.meta.env.VITE_FIREBASE_DATABASE_ID, '')
-  : pickConfigValue(
-      import.meta.env.VITE_FIREBASE_DATABASE_ID,
-      appletFirebaseConfig.firestoreDatabaseId
-    );
+const resolvedFirebaseConfig = hasCompleteCustomProject
+  ? {
+      apiKey: envApiKey,
+      authDomain: envAuthDomain || `${envProjectId}.firebaseapp.com`,
+      projectId: envProjectId,
+      storageBucket: envStorageBucket || `${envProjectId}.firebasestorage.app`,
+      messagingSenderId: envMessagingSenderId,
+      appId: envAppId,
+    }
+  : {
+      apiKey: pickConfigValue(envApiKey, defaultFirebaseConfig.apiKey, sanitizeFirebaseApiKey),
+      authDomain: pickConfigValue(
+        envAuthDomain,
+        defaultFirebaseConfig.authDomain,
+        sanitizeFirebaseHost
+      ),
+      projectId: pickConfigValue(
+        envProjectId,
+        defaultFirebaseConfig.projectId,
+        sanitizeFirebaseProjectId
+      ),
+      storageBucket: pickConfigValue(
+        envStorageBucket,
+        defaultFirebaseConfig.storageBucket,
+        sanitizeFirebaseHost
+      ),
+      messagingSenderId: pickConfigValue(
+        envMessagingSenderId,
+        defaultFirebaseConfig.messagingSenderId,
+        sanitizeSenderId
+      ),
+      appId: pickConfigValue(envAppId, defaultFirebaseConfig.appId, sanitizeFirebaseAppId),
+    };
+
+const resolvedFirestoreDatabaseId = hasCompleteCustomProject
+  ? envDatabaseId
+  : envDatabaseId || sanitizeDatabaseId(appletFirebaseConfig.firestoreDatabaseId);
 
 const missingRequiredKeys = (['apiKey', 'authDomain', 'projectId', 'appId'] as const).filter(
   (key) => !resolvedFirebaseConfig[key]
@@ -69,7 +137,7 @@ export const firebaseConfigStatus = {
   missingKeys: missingRequiredKeys,
   projectId: resolvedFirebaseConfig.projectId,
   authDomain: resolvedFirebaseConfig.authDomain,
-  isCustomExternalProject,
+  isCustomExternalProject: hasCompleteCustomProject,
 };
 
 if (!firebaseConfigStatus.isValid) {
@@ -79,11 +147,29 @@ if (!firebaseConfigStatus.isValid) {
   );
 }
 
-const app = initializeApp(resolvedFirebaseConfig);
-export const db = resolvedFirestoreDatabaseId
-  ? getFirestore(app, resolvedFirestoreDatabaseId)
-  : getFirestore(app);
-export const auth = getAuth(app);
+let app: ReturnType<typeof initializeApp>;
+let activeDb: ReturnType<typeof getFirestore>;
+let activeAuth: ReturnType<typeof getAuth>;
+
+try {
+  app = initializeApp(resolvedFirebaseConfig);
+  activeDb = resolvedFirestoreDatabaseId
+    ? getFirestore(app, resolvedFirestoreDatabaseId)
+    : getFirestore(app);
+  activeAuth = getAuth(app);
+} catch (initError) {
+  console.error(
+    '[Firebase Init Error] Falling back to bundled applet Firebase config:',
+    initError
+  );
+  app = initializeApp(defaultFirebaseConfig, 'fallback-applet-app');
+  const fallbackDbId = sanitizeDatabaseId(appletFirebaseConfig.firestoreDatabaseId);
+  activeDb = fallbackDbId ? getFirestore(app, fallbackDbId) : getFirestore(app);
+  activeAuth = getAuth(app);
+}
+
+export const db = activeDb;
+export const auth = activeAuth;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

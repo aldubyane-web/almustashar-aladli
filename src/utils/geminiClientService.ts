@@ -68,14 +68,25 @@ const LOCAL_STORAGE_KEY_CANDIDATES = [
 
 let isPrimaryQuotaExhausted = false;
 
-function isUsableGeminiKey(val: unknown): val is string {
-  if (typeof val !== 'string') return false;
-  const cleaned = val.trim();
-  return (
-    cleaned.length > 10 &&
-    cleaned !== 'dummy-fallback-key' &&
-    cleaned !== 'MY_GEMINI_API_KEY'
-  );
+function sanitizeGeminiKey(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const exact = val.match(/(?:AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_.-]{20,})/);
+  if (exact) return exact[0];
+  const firstLine =
+    val
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[`'"]/g, '').trim())
+      .find((line) => line.length > 0 && !line.startsWith('```')) || '';
+  if (
+    firstLine.length > 10 &&
+    firstLine !== 'dummy-fallback-key' &&
+    firstLine !== 'MY_GEMINI_API_KEY' &&
+    !/\s/.test(firstLine)
+  ) {
+    return firstLine;
+  }
+  return '';
 }
 
 /**
@@ -85,9 +96,9 @@ export function resolveBrowserGeminiApiKey(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       for (const storageKey of LOCAL_STORAGE_KEY_CANDIDATES) {
-        const stored = window.localStorage.getItem(storageKey);
-        if (isUsableGeminiKey(stored)) {
-          return stored.trim();
+        const stored = sanitizeGeminiKey(window.localStorage.getItem(storageKey));
+        if (stored) {
+          return stored;
         }
       }
     }
@@ -95,17 +106,20 @@ export function resolveBrowserGeminiApiKey(): string {
     // Ignore restricted storage environments
   }
 
-  const definedKey = typeof __APP_GEMINI_API_KEY__ === 'string' ? __APP_GEMINI_API_KEY__ : '';
-  if (isUsableGeminiKey(definedKey)) {
-    return definedKey.trim();
+  const definedKey = sanitizeGeminiKey(
+    typeof __APP_GEMINI_API_KEY__ === 'string' ? __APP_GEMINI_API_KEY__ : ''
+  );
+  if (definedKey) {
+    return definedKey;
   }
 
-  const viteEnvKey =
+  const viteEnvKey = sanitizeGeminiKey(
     typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GEMINI_API_KEY
       ? String((import.meta as any).env.VITE_GEMINI_API_KEY)
-      : '';
-  if (isUsableGeminiKey(viteEnvKey)) {
-    return viteEnvKey.trim();
+      : ''
+  );
+  if (viteEnvKey) {
+    return viteEnvKey;
   }
 
   return '';

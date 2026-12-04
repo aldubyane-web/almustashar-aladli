@@ -27,10 +27,33 @@
   <body class="bg-slate-950 text-slate-100 font-sans antialiased selection:bg-emerald-700 selection:text-white" style="background-color:#020617;color:#f1f5f9;">
     <div id="root"></div>
     <script>
+      window.__adliHardReset = function () {
+        var finish = function () { location.reload(); };
+        try {
+          var jobs = [];
+          if ('serviceWorker' in navigator) {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (r) { return r.unregister(); }));
+              })
+            );
+          }
+          if ('caches' in window) {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+              })
+            );
+          }
+          Promise.all(jobs).then(finish, finish);
+        } catch (e) {
+          finish();
+        }
+      };
       window.addEventListener('error', function () {
         var root = document.getElementById('root');
         if (root && !root.hasChildNodes()) {
-          root.innerHTML = '<div dir="rtl" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Cairo,sans-serif;text-align:center;"><div><h2 style="margin-bottom:8px;">تعذر تحميل التطبيق</h2><p style="color:#94a3b8;font-size:14px;margin-bottom:16px;">يرجى تحديث الصفحة للمحاولة مرة أخرى.</p><button onclick="location.reload()" style="background:#047857;color:#fff;border:none;padding:10px 20px;border-radius:10px;cursor:pointer;font-weight:bold;">إعادة تحميل الصفحة</button></div></div>';
+          root.innerHTML = '<div dir="rtl" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Cairo,sans-serif;text-align:center;"><div><h2 style="margin-bottom:8px;">تعذر تحميل التطبيق</h2><p style="color:#94a3b8;font-size:14px;margin-bottom:16px;">يرجى تحديث الصفحة للمحاولة مرة أخرى.</p><button onclick="window.__adliHardReset()" style="background:#047857;color:#fff;border:none;padding:10px 20px;border-radius:10px;cursor:pointer;font-weight:bold;">مسح الكاش وإعادة تحميل الصفحة</button></div></div>';
         }
       });
     </script>
