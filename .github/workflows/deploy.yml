@@ -30,8 +30,6 @@ jobs:
         run: npm run lint
       - name: Build with Vite for GitHub Pages
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.VITE_GEMINI_API_KEY }}
-          VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY || secrets.GEMINI_API_KEY }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || secrets.FIREBASE_API_KEY }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN || secrets.FIREBASE_AUTH_DOMAIN }}
           VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID || secrets.FIREBASE_PROJECT_ID }}
@@ -43,8 +41,6 @@ jobs:
           clean_secret() {
             printf '%s\n' "$1" | tr '\r' '\n' | sed -e 's/^[`"'\''[:space:]]*//' -e 's/[`"'\''\[[:space:]].*$//' | grep -v '^$' | head -n 1
           }
-          export GEMINI_API_KEY="$(clean_secret "$GEMINI_API_KEY")"
-          export VITE_GEMINI_API_KEY="$(clean_secret "$VITE_GEMINI_API_KEY")"
           export VITE_FIREBASE_API_KEY="$(clean_secret "$VITE_FIREBASE_API_KEY")"
           export VITE_FIREBASE_AUTH_DOMAIN="$(clean_secret "$VITE_FIREBASE_AUTH_DOMAIN")"
           export VITE_FIREBASE_PROJECT_ID="$(clean_secret "$VITE_FIREBASE_PROJECT_ID")"
@@ -52,7 +48,6 @@ jobs:
           export VITE_FIREBASE_MESSAGING_SENDER_ID="$(clean_secret "$VITE_FIREBASE_MESSAGING_SENDER_ID")"
           export VITE_FIREBASE_APP_ID="$(clean_secret "$VITE_FIREBASE_APP_ID")"
           export VITE_FIREBASE_DATABASE_ID="$(clean_secret "$VITE_FIREBASE_DATABASE_ID")"
-          echo "GEMINI_API_KEY set: $([ -n "$GEMINI_API_KEY" ] && echo YES || echo NO)"
           echo "Custom Firebase project set: $([ -n "$VITE_FIREBASE_PROJECT_ID" ] && echo YES || echo NO)"
           npx vite build --base=./
       - name: Prepare GitHub Pages static routes and verify assets

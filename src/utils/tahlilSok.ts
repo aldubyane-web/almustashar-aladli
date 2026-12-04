@@ -2,8 +2,8 @@ import { UserPartyRole } from '../types/legal';
 import { analyzeTextDeedClient } from './geminiClientService';
 
 /**
- * تحليل نص الصك أو المحضر مباشرة من المتصفح عبر @google/genai
- * مع محرك احتياطي حرفي مدمج داخل المتصفح لضمان العمل الكامل على GitHub Pages دون أي خادم خلفي.
+ * تحليل نص الصك أو المحضر عبر نقطة النهاية الخلفية (/api/gemini/analyze-text-deed)
+ * مع محرك احتياطي حرفي داخل المتصفح لضمان الاستمرارية.
  */
 export async function tahlilSok(
   nasSok: string,
