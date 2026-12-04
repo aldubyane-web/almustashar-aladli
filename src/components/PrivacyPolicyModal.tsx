@@ -11,7 +11,7 @@ import {
   ExternalLink,
   ArrowRight,
 } from 'lucide-react';
-import { getPublicAssetUrl } from '../utils/apiClient';
+import { getPublicAssetUrl } from '../utils/clientDeedAnalyzer';
 
 interface PrivacyPolicyModalProps {
   isOpen: boolean;

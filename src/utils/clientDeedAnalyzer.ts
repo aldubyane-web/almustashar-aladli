@@ -11,14 +11,26 @@ import {
   MISSING_DATA_PLACEHOLDER,
   SEVEN_RECONSIDERATION_GROUNDS,
 } from './saudiDeadlineChecker';
+import { getUserPartyRoleLabel } from './legalMemoTemplates';
 import {
-  buildStandardPostDeadlineAlternatives,
-  getUserPartyRoleLabel,
-} from './legalMemoTemplates';
-import { normalizeHighAccuracyDeedResult } from './deedNormalization';
+  normalizeHighAccuracyDeedResult,
+  normalizePostDeadlineAdvisory,
+} from './deedNormalization';
 import { generateIntelligentJudicialAdvisorReply } from './fallbackLegalAnalyzer';
 
 const M = MISSING_DATA_PLACEHOLDER;
+
+/**
+ * حل مسار ملفات public المتوافق مع GitHub Pages (--base=./) والنطاقات المخصصة
+ */
+export function getPublicAssetUrl(fileName: string): string {
+  const cleanName = fileName.replace(/^\/+/, '');
+  const base = import.meta.env.BASE_URL || './';
+  if (base === './' || base === '.') {
+    return `./${cleanName}`;
+  }
+  return `${base.replace(/\/+$/, '')}/${cleanName}`;
+}
 
 /**
  * استخراج النص العربي من ملف PDF مباشرة داخل المتصفح باستخدام unpdf (بدون خادم خلفي)
@@ -30,13 +42,9 @@ export async function extractTextFromPdfFileInBrowser(
   const data = new Uint8Array(buffer);
   const { extractText } = await import('unpdf');
   const extracted = await extractText(data, { mergePages: true });
-  const text = typeof extracted.text === 'string'
-    ? extracted.text
-    : Array.isArray(extracted.text)
-      ? extracted.text.join('\n\n')
-      : '';
+  const rawText = typeof extracted.text === 'string' ? extracted.text : '';
   return {
-    text: text.replace(/\u0000/g, '').trim(),
+    text: rawText.replace(/\u0000/g, '').trim(),
     totalPages: extracted.totalPages || 1,
   };
 }
@@ -65,7 +73,10 @@ function extractAllMatches(text: string, regex: RegExp, maxItems = 12): string[]
   const found: string[] = [];
   const seen = new Set<string>();
   let m: RegExpExecArray | null;
-  const clone = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
+  const clone = new RegExp(
+    regex.source,
+    regex.flags.includes('g') ? regex.flags : `${regex.flags}g`
+  );
   while ((m = clone.exec(text)) !== null && found.length < maxItems) {
     const val = cleanSnippet(m[0]);
     if (val !== M && !seen.has(val)) {
@@ -109,12 +120,30 @@ function extractEvidenceItems(text: string): string[] {
   const patterns: Array<{ keyword: RegExp; label: string }> = [
     { keyword: /إقرار|أقر\s+المدعى|اعترف/i, label: 'إقرار وارد في نص الصك المرفق.' },
     { keyword: /شهادة|الشاهد|الشهود|شهد/i, label: 'شهادة شهود مذكورة في وقائع الصك.' },
-    { keyword: /فاتورة|فواتير|سند\s+لأمر|عقد|محرر|خطاب|اتفاقية/i, label: 'مستندات ومحررات تعاقدية أو مالية مشار إليها في الصك.' },
-    { keyword: /حوالة|تحويل\s+بنكي|كشف\s+حساب|شيك/i, label: 'مستندات وتحويلات بنكية مشار إليها في الصك.' },
-    { keyword: /تقرير\s+الخبير|تقرير\s+خبرة|خبرة\s+هندسية|خبرة\s+محاسبية|تقرير\s+طبي|تقرير\s+مرور/i, label: 'تقرير خبرة فنية أو طبية مشار إليه في الصك.' },
-    { keyword: /واتساب|رسائل\s+نصية|بريد\s+إلكتروني|دليل\s+رقمي|تصوير|كاميرا/i, label: 'أدلة ومراسلات رقمية مشار إليها في نص الصك.' },
-    { keyword: /محضر\s+الضبط|محضر\s+القبض|محضر\s+التفتيش|النيابة\s+العامة|لائحة\s+الدعوى\s+العامة/i, label: 'محاضر الضبط الجنائي أو تحقيقات النيابة العامة الواردة بالصك.' },
-    { keyword: /يمين|اليمين\s+المتممة|النكول\s+عن\s+اليمين/i, label: 'اليمين القضائية أو النكول عنها وفق ما ورد في الصك.' },
+    {
+      keyword: /فاتورة|فواتير|سند\s+لأمر|عقد|محرر|خطاب|اتفاقية/i,
+      label: 'مستندات ومحررات تعاقدية أو مالية مشار إليها في الصك.',
+    },
+    {
+      keyword: /حوالة|تحويل\s+بنكي|كشف\s+حساب|شيك/i,
+      label: 'مستندات وتحويلات بنكية مشار إليها في الصك.',
+    },
+    {
+      keyword: /تقرير\s+الخبير|تقرير\s+خبرة|خبرة\s+هندسية|خبرة\s+محاسبية|تقرير\s+طبي|تقرير\s+مرور/i,
+      label: 'تقرير خبرة فنية أو طبية مشار إليه في الصك.',
+    },
+    {
+      keyword: /واتساب|رسائل\s+نصية|بريد\s+إلكتروني|دليل\s+رقمي|تصوير|كاميرا/i,
+      label: 'أدلة ومراسلات رقمية مشار إليها في نص الصك.',
+    },
+    {
+      keyword: /محضر\s+الضبط|محضر\s+القبض|محضر\s+التفتيش|النيابة\s+العامة|لائحة\s+الدعوى\s+العامة/i,
+      label: 'محاضر الضبط الجنائي أو تحقيقات النيابة العامة الواردة بالصك.',
+    },
+    {
+      keyword: /يمين|اليمين\s+المتممة|النكول\s+عن\s+اليمين/i,
+      label: 'اليمين القضائية أو النكول عنها وفق ما ورد في الصك.',
+    },
   ];
 
   for (const p of patterns) {
@@ -187,44 +216,50 @@ function buildRoleTailoredRecommendations(
     if (isFinal) {
       return [
         {
-          priority: 'عاجل',
-          title: 'التحقق من قابلية الصك للتنفيذ الجبري عبر منصة ناجز',
-          detail:
+          priority: 'قصوى',
+          stepTitle: 'التحقق من قابلية الصك للتنفيذ الجبري عبر منصة ناجز',
+          actionDetails:
             'بما أن الحكم مكتسب للصفة النهائية أو تجاوز مدة الاعتراض، يُنصح للمدّعي بمراجعة منطوق الحكم والتأكد من تذييله بالصيغة التنفيذية ورفع طلب تنفيذ عبر محكمة التنفيذ إن كان الحكم لصالحه.',
+          statutoryBasis: 'نظام التنفيذ السعودي',
         },
         {
-          priority: 'مهم',
-          title: 'تقييم خيار التماس إعادة النظر إن كان الحكم ضد مصلحة المدّعي',
-          detail:
+          priority: 'عالية',
+          stepTitle: 'تقييم خيار التماس إعادة النظر إن كان الحكم ضد مصلحة المدّعي',
+          actionDetails:
             'في حال تضمّن الحكم رد الدعوى أو عدم إجابة كامل طلبات المدّعي، يُفحص مدى توافر إحدى الحالات السبع المنصوص عليها في المادة (200) من نظام المرافعات الشرعية لتقديم التماس إعادة نظر خلال 30 يوماً من تاريخ العلم.',
+          statutoryBasis: 'المادة (200 - 201) من نظام المرافعات الشرعية',
         },
         {
-          priority: 'إرشادي',
-          title: 'توثيق المصاريف وأتعاب التقاضي أو الطلبات المستقلة',
-          detail:
+          priority: 'متوسطة',
+          stepTitle: 'توثيق المصاريف وأتعاب التقاضي أو الطلبات المستقلة',
+          actionDetails:
             'مراجعة ما إذا كانت هناك مطالبات لم يفصل فيها الحكم أو أتعاب تقاضي يجوز المطالبة بها بدعوى مستقلة وفق الأنظمة المرعية.',
+          statutoryBasis: 'المواد (171 - 173) من نظام المرافعات الشرعية',
         },
       ];
     }
 
     return [
       {
-        priority: 'عاجل',
-        title: `متابعة الميعاد النظامي للاعتراض (${deadlineEval.daysAllowed} يوماً)`,
-        detail:
+        priority: 'قصوى',
+        stepTitle: `متابعة الميعاد النظامي للاعتراض (${deadlineEval.daysAllowed} يوماً)`,
+        actionDetails:
           'إذا لم يُجب الحكم كامل طلبات المدّعي، يجب قيد اللائحة الاعتراضية عبر منصة ناجز قبل انقضاء المدة النظامية؛ أما إذا كان الحكم موافقاً لطلبات المدّعي فيُستعد للرد على أي اعتراض محتمل من الخصم.',
+        statutoryBasis: deadlineEval.statutoryBasis,
       },
       {
-        priority: 'مهم',
-        title: 'تدقيق البينات والمستندات المؤيدة لطلبات المدّعي',
-        detail:
+        priority: 'عالية',
+        stepTitle: 'تدقيق البينات والمستندات المؤيدة لطلبات المدّعي',
+        actionDetails:
           'حصر جميع المستندات المذكورة في الصك والتحقق من أن الدائرة ناقشتها جميعاً دون إغفال أي طلب جوهري.',
+        statutoryBasis: 'نظام الإثبات السعودي',
       },
       {
-        priority: 'إرشادي',
-        title: 'التهيؤ لمرحلة التنفيذ فور اكتساب الحكم القطعية',
-        detail:
+        priority: 'متوسطة',
+        stepTitle: 'التهيؤ لمرحلة التنفيذ فور اكتساب الحكم القطعية',
+        actionDetails:
           'مراجعة بيانات الصك والهويات والمبالغ المحكوم بها للتأكد من خلوها من أي خطأ مادي قد يعيق التنفيذ لاحقاً (وطلب تصحيح الحكم عند وجود خطأ مادي).',
+        statutoryBasis: 'المادة (171) من نظام المرافعات الشرعية',
       },
     ];
   }
@@ -233,74 +268,83 @@ function buildRoleTailoredRecommendations(
     if (isFinal) {
       return [
         {
-          priority: 'عاجل',
-          title: 'فحص شروط التماس إعادة النظر وطلب وقف التنفيذ',
-          detail:
+          priority: 'قصوى',
+          stepTitle: 'فحص شروط التماس إعادة النظر وطلب وقف التنفيذ',
+          actionDetails:
             'نظراً لنهائية الحكم أو فوات مدة الاعتراض العادية، يُركّز المدّعى عليه على فحص الحالات السبع النظامية لالتماس إعادة النظر (مثل ظهور أوراق قاطعة أو وقوع غش أو خطأ في التبليغ) مع طلب عاجل بوقف التنفيذ عند توافر الشروط.',
+          statutoryBasis: 'المادة (200) مرافعات شرعية / المادة (204) إجراءات جزائية',
         },
         {
-          priority: 'مهم',
-          title: 'التحقق من صحة التبليغ وبطلان الإجراءات أو الخطأ المادي',
-          detail:
+          priority: 'عالية',
+          stepTitle: 'التحقق من صحة التبليغ وبطلان الإجراءات أو الخطأ المادي',
+          actionDetails:
             'إذا لم يُبلّغ المدّعى عليه تبليغاً نظامياً صحيحاً (الحكم الغيابي) أو شاب الصك خطأ مادي أو حسابي، تُتخذ إجراءات طلب التصحيح أو الاعتراض على إجراءات التبليغ وفق النظام.',
+          statutoryBasis: 'المواد (171 - 173) و(200/و) من نظام المرافعات الشرعية',
         },
         {
-          priority: 'إرشادي',
-          title:
+          priority: 'متوسطة',
+          stepTitle:
             caseType === 'جزائية'
               ? 'بحث المسارات التنفيذية والتخفيفية النظامية'
               : 'بحث التسوية أو إمهال التنفيذ أو منازعة التنفيذ عند وجود مسوغ',
-          detail:
+          actionDetails:
             caseType === 'جزائية'
               ? 'مراجعة مدى انطباق ضوابط وقف التنفيذ أو العفو أو البدائل المقررة نظاماً بعد مراجعة محامٍ مرخص.'
-              : 'في حال وجود سداد سابق أو إبراء أو خطأ في السند، تُبحث منازعة التنفيذ أمام قاضي التنفيذ وفق نظام التنفيذ.',
+              : 'في حال وجود سداد سابق أو إبراء أو خطأ في السند، تُبحث منازعة التنفيذ أمام قاضي التنفيذ أو توثيق التسوية عبر منصة تراضي وفق نظام التنفيذ.',
+          statutoryBasis: 'نظام التنفيذ السعودي (المادة 46) ومنصة تراضي',
         },
       ];
     }
 
     return [
       {
-        priority: 'عاجل',
-        title: `تقييد اللائحة الاعتراضية خلال المدة النظامية (${deadlineEval.daysAllowed} يوماً)`,
-        detail:
+        priority: 'قصوى',
+        stepTitle: `تقييد اللائحة الاعتراضية خلال المدة النظامية (${deadlineEval.daysAllowed} يوماً)`,
+        actionDetails:
           'لا تنتظر حتى آخر يوم؛ يجب إعداد لائحة اعتراضية مسبّبة تركز على القصور في التسبيب، والفساد في الاستدلال، وإغفال الدفوع الجوهرية، ورفعها عبر منصة ناجز.',
+        statutoryBasis: deadlineEval.statutoryBasis,
       },
       {
-        priority: 'مهم',
-        title: 'مراجعة سلامة البينات والدفوع الشكلية والموضوعية',
-        detail:
+        priority: 'عالية',
+        stepTitle: 'مراجعة سلامة البينات والدفوع الشكلية والموضوعية',
+        actionDetails:
           'فحص مدى التزام الحكم بشروط نظام الإثبات (مثل حجية المحررات أو الدليل الرقمي أو الإقرار) والتحقق من رد الدائرة على جميع دفوع المدّعى عليه.',
+        statutoryBasis: 'نظام الإثبات السعودي',
       },
       {
-        priority: 'إرشادي',
-        title: 'صياغة طلبات ختامية جازمة (أصلية واحتياطية)',
-        detail:
+        priority: 'متوسطة',
+        stepTitle: 'صياغة طلبات ختامية جازمة (أصلية واحتياطية)',
+        actionDetails:
           'تضمين اللائحة طلباً أصلياً بنقض الحكم ورد الدعوى، وطلباً احتياطياً بإعادة النظر أو التخفيف بحسب وقائع الصك فقط.',
+        statutoryBasis: 'نظام المرافعات الشرعية / الإجراءات الجزائية',
       },
     ];
   }
 
   return [
     {
-      priority: 'عاجل',
-      title: isFinal
+      priority: 'قصوى',
+      stepTitle: isFinal
         ? 'مراجعة المسارات الاستثنائية بعد اكتساب الحكم القطعية'
         : `التحقق من الميعاد النظامي للاعتراض (${deadlineEval.daysAllowed} يوماً)`,
-      detail: isFinal
+      actionDetails: isFinal
         ? 'نظراً لاكتساب الحكم الصفة النهائية أو تجاوز المهلة، يُراجع مدى انطباق شروط التماس إعادة النظر أو طلب النقض (إن كان الحكم استئنافياً ضمن المهلة) أو إجراءات التنفيذ.'
         : 'التأكد من تاريخ استلام نسخة الحكم الفعلي عبر منصة ناجز وقيد الاعتراض قبل فوات المهلة المقررة نظاماً.',
+      statutoryBasis: deadlineEval.statutoryBasis,
     },
     {
-      priority: 'مهم',
-      title: 'تحديد الصفة النظامية (مدّعي / مدّعى عليه) لتخصيص التوصيات',
-      detail:
+      priority: 'عالية',
+      stepTitle: 'تحديد الصفة النظامية (مدّعي / مدّعى عليه) لتخصيص التوصيات',
+      actionDetails:
         'اختر صفتك في القضية لتوجيه الصياغة والخطوات العملية بما يخدم مصلحتك النظامية بدقة أكبر وفق وقائع الصك.',
+      statutoryBasis: 'إرشاد إجرائي عام',
     },
     {
-      priority: 'إرشادي',
-      title: 'مراجعة محامٍ مرخص قبل اتخاذ إجراء قضائي نهائي',
-      detail:
+      priority: 'متوسطة',
+      stepTitle: 'مراجعة محامٍ مرخص قبل اتخاذ إجراء قضائي نهائي',
+      actionDetails:
         'هذا التحليل استرشادي ومستخرج من نص الصك المرفق لمساعدتك في الفهم وترتيب الأوراق، ولا يغني عن الاستشارة القانونية الرسمية.',
+      statutoryBasis: 'نظام المحاماة السعودي',
     },
   ];
 }
@@ -371,10 +415,10 @@ export function analyzeDeedTextToStructuredResult(
     hijriDate: hijriDate !== M ? hijriDate : undefined,
     gregorianDate: gregorianDate !== M ? gregorianDate : undefined,
     receiptDate: receiptDate !== M ? receiptDate : undefined,
-    caseType: caseType !== M ? caseType : undefined,
+    circuitType: caseType !== M ? caseType : undefined,
     courtName: courtName !== M ? courtName : undefined,
     verdictText: verbatimVerdict !== M ? verbatimVerdict : undefined,
-    fullDocumentText: text,
+    finalityText: text.slice(0, 4000),
   });
 
   const isFinal =
@@ -384,6 +428,7 @@ export function analyzeDeedTextToStructuredResult(
 
   const isAppellate = deadlineEval.isAppellateDeed;
   const isSupreme = deadlineEval.isSupremeCourtFinal;
+  const isCriminal = caseType === 'جزائية' || courtName.includes('الجزائية');
 
   const finalityLabel = isSupreme
     ? 'حكم نهائي بات صادر من المحكمة العليا'
@@ -402,11 +447,10 @@ export function analyzeDeedTextToStructuredResult(
         : `الحكم يقبل الاعتراض بالاستئناف أمام محكمة الاستئناف خلال (${deadlineEval.daysAllowed} يوماً) من تاريخ استلام نسخة الصك وفق ${deadlineEval.statutoryBasis}.`;
 
   const recommendations = buildRoleTailoredRecommendations(userPartyRole, deadlineEval, caseType);
-  const postDeadline = buildStandardPostDeadlineAlternatives({
-    caseType: caseType !== M ? caseType : '',
-    isUrgent: deadlineEval.isUrgent,
-    isSupremeCourt: isSupreme,
-    isFinalOrExceeded: isFinal,
+  const postDeadline: PostDeadlineAdvisory = normalizePostDeadlineAdvisory(null, deadlineEval, {
+    isCriminal,
+    standingExceeded: isFinal,
+    userPartyRole,
   });
 
   const roleLabel = getUserPartyRoleLabel(userPartyRole);
@@ -441,8 +485,7 @@ export function analyzeDeedTextToStructuredResult(
       الجنسية: nationality,
     },
     الوقائع: facts,
-    التهمة_والمادة_النظامية:
-      citedArticles.length > 0 ? citedArticles.join(' • ') : M,
+    التهمة_والمادة_النظامية: citedArticles.length > 0 ? citedArticles.join(' • ') : M,
     الادلة: evidenceItems,
     منطوق_الحكم_حرفيا: verbatimVerdict,
     العقوبات: penalties,
@@ -481,9 +524,7 @@ export function analyzeDeedTextToStructuredResult(
     },
     الموقف_النظامي_الراهن: {
       الحالة: deadlineEval.statusLabel,
-      نوع_المدة: deadlineEval.isUrgent
-        ? 'مدة مستعجلة (10 أيام)'
-        : 'مدة عادية (30 يوماً)',
+      نوع_المدة: deadlineEval.isUrgent ? 'مدة مستعجلة (10 أيام)' : 'مدة عادية (30 يوماً)',
       هل_تجاوز_المدة: isFinal,
       ملخص_الموقف: deadlineEval.statusDetail,
     },
@@ -513,7 +554,7 @@ export function analyzeDeedTextToStructuredResult(
 }
 
 /**
- * تحليل نص الصك وإرجاع تقرير نصي منسّق لخدمة «لصق نص الصك» (tahlilSok) بدون الحاجة لخادم خلفي
+ * تحليل نص الصك وإرجاع تقرير نصي منسّق لخدمة «لصق نص الصك» (tahlilSok) داخل المتصفح
  */
 export function analyzeDeedTextToFormattedReport(
   nasSok: string,
@@ -557,12 +598,12 @@ export function analyzeDeedTextToFormattedReport(
     `خامساً: التوصيات العملية المرتبة بالأولوية (بما يخدم موقف: ${roleLabel}):`,
     ...(structured.التوصيات_العملية_بالاولوية || []).map(
       (rec: PrioritizedRecommendation, idx: number) =>
-        `${idx + 1}. [${rec.priority}] ${rec.title}: ${rec.detail}`
+        `${idx + 1}. [${rec.priority}] ${rec.stepTitle}: ${rec.actionDetails}`
     ),
     '',
     'سادساً: حلول ومخارج ما بعد فوات المدة (الحالات السبع لالتماس إعادة النظر):',
     ...SEVEN_RECONSIDERATION_GROUNDS.map(
-      (g, i) => `${i + 1}) ${g.title} — ${g.articleRef}: ${g.description}`
+      (g, i) => `${i + 1}) ${g.title} — ${g.article}: ${g.statutoryText}`
     ),
     '',
     'تنبيه نظامي: جميع المعلومات مستخرجة حرفياً مما ورد في النص المرفق فقط دون اختلاق، ولا يُعد هذا التقرير استشارة قانونية رسمية تغني عن المحامي المرخص.',
@@ -572,7 +613,7 @@ export function analyzeDeedTextToFormattedReport(
 }
 
 /**
- * توسيع تفاصيل الصك عند الطلب داخل المتصفح (بديل مباشر لمسار /api/expand-deed-details)
+ * توسيع تفاصيل الصك عند الطلب داخل المتصفح
  */
 export function expandDeedDetailsInBrowser(
   deedResult: any,
@@ -584,25 +625,41 @@ export function expandDeedDetailsInBrowser(
   التوصيات_العملية_بالاولوية?: PrioritizedRecommendation[];
 } {
   const c = deedResult?.بيانات_القضية || {};
-  const dl = deedResult?.فحص_مدد_الاعتراض;
+  const verdict = deedResult?.منطوق_الحكم_حرفيا || M;
+  const facts = deedResult?.الوقائع || M;
+  const dl =
+    deedResult?.فحص_مدد_الاعتراض ||
+    evaluateSaudiAppealDeadline({
+      hijriDate: c.تاريخ_الصك_هجري,
+      gregorianDate: c.تاريخ_الصك_ميلادي,
+      circuitType: c.نوع_القضية,
+      courtName: c.المحكمة,
+      verdictText: verdict,
+    });
+
   const isFinal = Boolean(
     dl?.isDeadlineExceeded ||
       dl?.isFinalByText ||
       dl?.isSupremeCourtFinal ||
       deedResult?.الموقف_النظامي_الراهن?.هل_تجاوز_المدة
   );
+  const isCriminal =
+    String(c.نوع_القضية || '').includes('جزائي') || String(c.المحكمة || '').includes('الجزائية');
 
   if (mode === 'post_deadline_deep') {
-    const baseAdvisory = buildStandardPostDeadlineAlternatives({
-      caseType: c.نوع_القضية || '',
-      isUrgent: Boolean(dl?.isUrgent),
-      isSupremeCourt: Boolean(dl?.isSupremeCourtFinal),
-      isFinalOrExceeded: isFinal,
-    });
+    const baseAdvisory = normalizePostDeadlineAdvisory(
+      deedResult?.ملاحظات_بعد_فوات_المدة || null,
+      dl,
+      {
+        isCriminal,
+        standingExceeded: isFinal,
+        userPartyRole,
+      }
+    );
 
     const roleNote =
       userPartyRole === 'plaintiff'
-        ? 'للمدّعي: راجع مدى توافر مستند قاطع حيل دون تقديمه أو وقوع غش أثّر في رفض طلباتك، وإلا فركّز على تنفيذ ما حُكم لك به.'
+        ? 'للمدّعي: راجع مدى توافر مستند قاطع حيل دون تقديمه أو وقوع غش أثّر في رفض طلباتك، وإلا فركّز على تنفيذ ما حُكم لك به عبر ناجز.'
         : userPartyRole === 'defendant'
           ? 'للمدّعى عليه: ركّز على فحص سلامة التبليغ (الحكم الغيابي)، أو ظهور أوراق قاطعة، أو تناقض المنطوق، مع إمكانية طلب وقف التنفيذ.'
           : 'يُفحص توافر كل حالة من الحالات السبع بدليل مادي ثابت وتقديم الالتماس خلال 30 يوماً من تاريخ العلم.';
@@ -610,14 +667,15 @@ export function expandDeedDetailsInBrowser(
     return {
       ملاحظات_بعد_فوات_المدة: {
         ...baseAdvisory,
-        summaryNote: `${baseAdvisory.summaryNote} — ${roleNote}`,
+        reconsiderationPetition: {
+          ...baseAdvisory.reconsiderationPetition,
+          overallAssessment: `${baseAdvisory.reconsiderationPetition.overallAssessment} — ${roleNote}`,
+        },
       },
     };
   }
 
   const currentReasoning = deedResult?.تحليل_التسبيب_القضائي || {};
-  const verdict = deedResult?.منطوق_الحكم_حرفيا || M;
-  const facts = deedResult?.الوقائع || M;
 
   const extraStrengths = [
     ...(Array.isArray(currentReasoning.نقاط_القوة_في_الحيثيات)
@@ -651,20 +709,14 @@ export function expandDeedDetailsInBrowser(
     },
     التوصيات_العملية_بالاولوية: buildRoleTailoredRecommendations(
       userPartyRole,
-      dl ||
-        evaluateSaudiAppealDeadline({
-          hijriDate: c.تاريخ_الصك_هجري,
-          caseType: c.نوع_القضية,
-          courtName: c.المحكمة,
-          verdictText: verdict,
-        }),
+      dl,
       c.نوع_القضية || ''
     ),
   };
 }
 
 /**
- * شرح مادة نظامية داخل المتصفح (بديل مباشر لمسار /api/consult داخل مستعرض الأنظمة)
+ * شرح مادة نظامية داخل المتصفح
  */
 export function explainSaudiStatuteArticleInBrowser(
   statuteName: string,
@@ -703,7 +755,8 @@ export function buildDeedAwareChatReply(params: {
   const roleLabel = getUserPartyRoleLabel(userPartyRole);
 
   if (deedContext) {
-    const deedNum = deedContext.deedNumber && deedContext.deedNumber !== M ? deedContext.deedNumber : M;
+    const deedNum =
+      deedContext.deedNumber && deedContext.deedNumber !== M ? deedContext.deedNumber : M;
     const court = deedContext.courtName && deedContext.courtName !== M ? deedContext.courtName : M;
     const verdict =
       deedContext.verbatimVerdict && deedContext.verbatimVerdict !== M
@@ -728,7 +781,9 @@ export function buildDeedAwareChatReply(params: {
       `بناءً على سياق الصك النشط حالياً (${deedNum !== M ? `صك رقم: ${deedNum}` : 'الصك المرفق'}${court !== M ? ` — ${court}` : ''}) وبصفتك المختارة: «${roleLabel}»:`,
       roleDirective,
       deadlineStatus !== M ? `• حالة المدة النظامية: ${deadlineStatus}` : '',
-      verdict !== M ? `• المنطوق المرجعي في الصك: "${verdict.slice(0, 320)}${verdict.length > 320 ? '...' : ''}"` : '',
+      verdict !== M
+        ? `• المنطوق المرجعي في الصك: "${verdict.slice(0, 320)}${verdict.length > 320 ? '...' : ''}"`
+        : '',
       '',
       '────────────────────────',
       '',

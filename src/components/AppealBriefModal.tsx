@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { DetailedDeedAnalysis } from '../types/legal';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
-import { postApiJson } from '../utils/apiClient';
+import { generateAppealBriefClient } from '../utils/geminiClientService';
 
 interface AppealBriefModalProps {
   isOpen: boolean;
@@ -44,17 +44,14 @@ export const AppealBriefModal: React.FC<AppealBriefModalProps> = ({
   const handleGenerate = async () => {
     setIsGenerating(true);
     try {
-      const attempt = await postApiJson<{ success?: boolean; appealMemorandum?: string }>(
-        '/api/generate-appeal-memorandum',
-        {
-          detailedDeed: deed,
-          appellantRole,
-          focusDefects,
-        }
-      );
+      const generated = await generateAppealBriefClient({
+        detailedDeed: deed,
+        appellantRole,
+        focusDefects,
+      });
 
-      if (attempt.ok && attempt.data?.success && attempt.data?.appealMemorandum) {
-        setAppealBriefText(attempt.data.appealMemorandum);
+      if (generated) {
+        setAppealBriefText(generated);
         return;
       }
 

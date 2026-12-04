@@ -22,7 +22,7 @@ import { ActiveDeedChatContext, AnalysisResult, UserPartyRole } from '../types/l
 import { getUserPartyRoleLabel } from '../utils/legalMemoTemplates';
 import { MISSING_DATA_PLACEHOLDER } from '../utils/saudiDeadlineChecker';
 import { printJudicialDocument } from '../utils/wordExport';
-import { postApiJson } from '../utils/apiClient';
+import { chatWithJudicialConsultantClient } from '../utils/geminiClientService';
 import { buildDeedAwareChatReply } from '../utils/clientDeedAnalyzer';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
@@ -322,36 +322,14 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
           .catch(() => {});
       };
 
-      const attempt = await postApiJson<{ success?: boolean; reply?: string }>('/api/chat', {
+      const finalReplyText = await chatWithJudicialConsultantClient({
         messages: conversationHistory,
         roleId: selectedRole,
         modelChoice,
         userPartyRole: activePartyRole,
         deedContext: effectiveDeedContext,
-        caseContext: analysis
-          ? {
-              summary: analysis.caseSummary,
-              caseNumber: analysis.caseNumber,
-              parties: analysis.parties,
-              proceduralLegality: analysis.proceduralLegality,
-              charges: analysis.chargesAndStatutes,
-              evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
-              discrepancies: analysis.testimonyComparison,
-              userPartyRole: activePartyRole,
-            }
-          : undefined,
+        analysis,
       });
-
-      const finalReplyText =
-        attempt.ok && attempt.data?.success && attempt.data?.reply
-          ? attempt.data.reply
-          : buildDeedAwareChatReply({
-              query: text,
-              roleId: selectedRole,
-              userPartyRole: activePartyRole,
-              deedContext: effectiveDeedContext,
-              analysis,
-            });
 
       const replyMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),

@@ -25,11 +25,11 @@
   ],
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api"
+      "source": "/privacy",
+      "destination": "/privacy.html"
     },
     {
-      "source": "/((?!api/|assets/|\\.well-known/|.*\\..*).*)",
+      "source": "/((?!assets/|\\.well-known/|.*\\..*).*)",
       "destination": "/index.html"
     }
   ]

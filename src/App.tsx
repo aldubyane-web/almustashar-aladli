@@ -56,7 +56,7 @@ import { ActiveDeedChatContext, AnalysisResult, DetailedDeedAnalysis, UserPartyR
 import { generateSaudiLegalAnalysisFallback } from './utils/fallbackLegalAnalyzer';
 import { buildMemoContextFromAnalysis } from './utils/legalMemoTemplates';
 import { normalizeAnalysisResult } from './utils/deedNormalization';
-import { postApiJson } from './utils/apiClient';
+import { analyzeGeneralDocumentClient } from './utils/geminiClientService';
 import { printJudicialDocument } from './utils/wordExport';
 
 export default function App() {
@@ -144,46 +144,16 @@ export default function App() {
     setLastPayload(payload);
 
     try {
-      const attempt = await postApiJson<{ success?: boolean; analysis?: any }>(
-        '/api/analyze',
-        payload
-      );
-
-      if (attempt.ok && attempt.data?.success && attempt.data?.analysis) {
-        const normalized = normalizeAnalysisResult(attempt.data.analysis);
-        setAnalysis(normalized);
-        recordDeedAnalysisUsage().catch(() => {});
-        if (normalized.detailedDeed || normalized.deedVerdict) {
-          setActiveTab('deed');
-        } else {
-          setActiveTab('overview');
-        }
-        return;
+      const analyzed = await analyzeGeneralDocumentClient(payload);
+      const normalized = normalizeAnalysisResult(analyzed);
+      setAnalysis(normalized);
+      recordDeedAnalysisUsage().catch(() => {});
+      if (normalized.detailedDeed || normalized.deedVerdict) {
+        setActiveTab('deed');
+      } else {
+        setActiveTab('overview');
       }
-
-      const textToAnalyze =
-        payload.documentText ||
-        (payload.fileName ? `صك حكم قضائي: ${payload.fileName}` : 'صك حكم قضائي');
-      const fallbackAnalysis = generateSaudiLegalAnalysisFallback(
-        textToAnalyze,
-        payload.documentType || 'صك حكم قضائي',
-        payload.caseFocus
-      );
-      if (fallbackAnalysis) {
-        setAnalysis(fallbackAnalysis);
-        recordDeedAnalysisUsage().catch(() => {});
-        if (fallbackAnalysis.detailedDeed || fallbackAnalysis.deedVerdict) {
-          setActiveTab('deed');
-        } else {
-          setActiveTab('overview');
-        }
-        return;
-      }
-
-      setErrorMessage(
-        attempt.errorMessage ||
-          'تعذر إتمام التحليل حالياً. يمكنك الضغط على «إعادة المحاولة» لإعادة فحص الوثيقة.'
-      );
+      return;
     } catch {
       try {
         const textToAnalyze =

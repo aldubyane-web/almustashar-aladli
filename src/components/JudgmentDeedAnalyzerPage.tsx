@@ -55,16 +55,11 @@ import {
   buildMemoContextFromDeedJson,
   getUserPartyRoleLabel,
 } from '../utils/legalMemoTemplates';
+import { normalizeHighAccuracyDeedResult } from '../utils/deedNormalization';
 import {
-  normalizeHighAccuracyDeedResult,
-  safeExtractJsonObject,
-} from '../utils/deedNormalization';
-import { postApiJson } from '../utils/apiClient';
-import {
-  analyzeDeedTextToStructuredResult,
-  expandDeedDetailsInBrowser,
-  extractTextFromPdfFileInBrowser,
-} from '../utils/clientDeedAnalyzer';
+  analyzeJudgmentDeedClient,
+  expandDeedDetailsClient,
+} from '../utils/geminiClientService';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 export interface HighAccuracyDeedAnalysis {
@@ -484,51 +479,19 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
 
       setAnalysisStageHint(1);
 
-      let rawResultPayload: any = null;
-      const attempt = await postApiJson<{ success?: boolean; result?: any; analysis?: any }>(
-        '/api/analyze-judgment-deed',
-        {
-          fileBase64: base64,
-          mimeType,
-          fileName: file.name,
-          userPartyRole: activeRole,
-        }
-      );
+      const clientOutcome = await analyzeJudgmentDeedClient({
+        file,
+        fileBase64: base64,
+        mimeType,
+        fileName: file.name,
+        userPartyRole: activeRole,
+      });
 
-      if (attempt.ok && attempt.data?.success) {
-        rawResultPayload = attempt.data?.result ?? attempt.data?.analysis ?? null;
-        if (typeof rawResultPayload === 'string') {
-          rawResultPayload = safeExtractJsonObject(rawResultPayload);
-        }
-      } else if (!attempt.backendUnavailable && attempt.errorMessage) {
-        throw new Error(attempt.errorMessage);
+      if (clientOutcome.totalPages && clientOutcome.totalPages > 0) {
+        setEstimatedTotalPages(clientOutcome.totalPages);
       }
 
-      // Seamless direct in-browser PDF extraction & literal Saudi deed analyzer (works 100% on GitHub Pages)
-      if (!rawResultPayload || typeof rawResultPayload !== 'object') {
-        if (mimeType === 'application/pdf') {
-          const extractedPdf = await extractTextFromPdfFileInBrowser(file);
-          if (extractedPdf.totalPages > 0) {
-            setEstimatedTotalPages(extractedPdf.totalPages);
-          }
-          if (extractedPdf.text && extractedPdf.text.length >= 25) {
-            rawResultPayload = analyzeDeedTextToStructuredResult(extractedPdf.text, {
-              userPartyRole: activeRole,
-              fileName: file.name,
-            });
-          } else {
-            throw new Error(
-              'الملف المرفوع يبدو صورة ممسوحة ضوئياً بدون طبقة نصية مقروءة. يُرجى رفع ملف PDF الإلكتروني الأصلي الصادر من منصة ناجز، أو استخدام خيار «لصق نص الصك» مباشرة (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
-            );
-          }
-        } else {
-          throw new Error(
-            'لقراءة الصكوك المصوّرة مباشرة بدون فقدان للدقة، يُرجى رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو نسخ ولصق نص الصك عبر خيار «لصق نص الصك» (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
-          );
-        }
-      }
-
-      const safeResult = normalizeHighAccuracyDeedResult(rawResultPayload, {
+      const safeResult = normalizeHighAccuracyDeedResult(clientOutcome.result, {
         userPartyRole: activeRole,
       }) as HighAccuracyDeedAnalysis;
       setAnalyzedPartyRole(activeRole);
@@ -727,27 +690,18 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setIsExpandingPostDeadline(true);
     setExpansionError(null);
     try {
-      const attempt = await postApiJson<{ success?: boolean; ملاحظات_بعد_فوات_المدة?: PostDeadlineAdvisory }>(
-        '/api/expand-deed-details',
-        {
-          deedResult: result,
-          mode: 'post_deadline_deep',
-          userPartyRole: analyzedPartyRole,
-        }
-      );
+      const expanded = await expandDeedDetailsClient({
+        deedResult: result,
+        mode: 'post_deadline_deep',
+        userPartyRole: analyzedPartyRole,
+      });
 
-      const expandedAdvisory =
-        attempt.ok && attempt.data?.success && attempt.data?.ملاحظات_بعد_فوات_المدة
-          ? attempt.data.ملاحظات_بعد_فوات_المدة
-          : expandDeedDetailsInBrowser(result, 'post_deadline_deep', analyzedPartyRole)
-              .ملاحظات_بعد_فوات_المدة;
-
-      if (expandedAdvisory) {
+      if (expanded.ملاحظات_بعد_فوات_المدة) {
         setResult((prev) =>
           prev
             ? {
                 ...prev,
-                ملاحظات_بعد_فوات_المدة: expandedAdvisory,
+                ملاحظات_بعد_فوات_المدة: expanded.ملاحظات_بعد_فوات_المدة!,
               }
             : prev
         );
@@ -767,33 +721,14 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setIsExpandingReasoning(true);
     setExpansionError(null);
     try {
-      const attempt = await postApiJson<{
-        success?: boolean;
-        تحليل_التسبيب_القضائي?: any;
-        التوصيات_العملية_بالاولوية?: PrioritizedRecommendation[];
-      }>('/api/expand-deed-details', {
+      const expanded = await expandDeedDetailsClient({
         deedResult: result,
         mode: 'reasoning_deep',
         userPartyRole: analyzedPartyRole,
       });
 
-      const localExpanded =
-        !attempt.ok || !attempt.data?.success || !attempt.data?.تحليل_التسبيب_القضائي
-          ? expandDeedDetailsInBrowser(result, 'reasoning_deep', analyzedPartyRole)
-          : null;
-
-      const nextReasoning =
-        attempt.ok && attempt.data?.success && attempt.data?.تحليل_التسبيب_القضائي
-          ? attempt.data.تحليل_التسبيب_القضائي
-          : localExpanded?.تحليل_التسبيب_القضائي;
-
-      const nextRecs =
-        attempt.ok &&
-        attempt.data?.success &&
-        Array.isArray(attempt.data?.التوصيات_العملية_بالاولوية) &&
-        attempt.data.التوصيات_العملية_بالاولوية.length > 0
-          ? attempt.data.التوصيات_العملية_بالاولوية
-          : localExpanded?.التوصيات_العملية_بالاولوية;
+      const nextReasoning = expanded.تحليل_التسبيب_القضائي;
+      const nextRecs = expanded.التوصيات_العملية_بالاولوية;
 
       if (nextReasoning) {
         setResult((prev) =>

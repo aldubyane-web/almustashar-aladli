@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { DetailedDeedAnalysis, AnalysisResult } from '../types/legal';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
-import { postApiJson } from '../utils/apiClient';
+import { generateAppealBriefClient } from '../utils/geminiClientService';
 
 interface DefendantAppealDrafterModalProps {
   isOpen: boolean;
@@ -141,13 +141,10 @@ ${mitigations.map((m, i) => `- ${m}`).join('\n')}
         `,
       };
 
-      const attempt = await postApiJson<{ success?: boolean; appealMemorandum?: string }>(
-        '/api/generate-appeal-memorandum',
-        payload
-      );
+      const generated = await generateAppealBriefClient(payload);
 
-      if (attempt.ok && attempt.data?.success && attempt.data?.appealMemorandum) {
-        setAppealBriefText(attempt.data.appealMemorandum);
+      if (generated) {
+        setAppealBriefText(generated);
         return;
       }
 

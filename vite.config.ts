@@ -1,15 +1,53 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, '.', '');
+  const geminiApiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+
   return {
     base: '/',
+    define: {
+      'process.env.GEMINI_API_KEY': JSON.stringify(geminiApiKey),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'adli-dev-static-and-ws-guard',
+        apply: 'serve',
+        enforce: 'post',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url === '/privacy' || req.url === '/privacy/') {
+              const privacyFile = path.resolve(import.meta.dirname, 'public', 'privacy.html');
+              if (fs.existsSync(privacyFile)) {
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                res.end(fs.readFileSync(privacyFile, 'utf-8'));
+                return;
+              }
+            }
+            next();
+          });
+        },
+        transform(code, id) {
+          if (
+            process.env.DISABLE_HMR === 'true' &&
+            (id.includes('/vite/dist/client/client.mjs') || id.endsWith('@vite/client'))
+          ) {
+            const patched = code.replace(
+              /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+              'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });'
+            );
+            return { code: patched, map: null };
+          }
+          return null;
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         injectRegister: 'auto',
@@ -26,7 +64,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/privacy(\.html)?\/?$/],
+          navigateFallbackDenylist: [/^\/\.well-known\//, /^\/privacy(\.html)?\/?$/],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -60,9 +98,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
-          navigateFallback: 'index.html',
+          enabled: false,
         },
       }),
     ],

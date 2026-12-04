@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { BookOpen, X, Search, Copy, CheckCircle2, Scale, Sparkles, Loader2 } from 'lucide-react';
 import { StatuteCategory } from '../types/legal';
-import { buildApiUrl, isBackendLikelyAvailable, postApiJson } from '../utils/apiClient';
+import { consultStatuteArticleClient } from '../utils/geminiClientService';
 import { explainSaudiStatuteArticleInBrowser } from '../utils/clientDeedAnalyzer';
 
 interface StatutesDrawerProps {
@@ -67,32 +67,13 @@ const DEFAULT_STATUTES: StatuteCategory[] = [
 ];
 
 export const StatutesDrawer: React.FC<StatutesDrawerProps> = ({ isOpen, onClose }) => {
-  const [statutes, setStatutes] = useState<StatuteCategory[]>(DEFAULT_STATUTES);
+  const [statutes] = useState<StatuteCategory[]>(DEFAULT_STATUTES);
   const [selectedStatuteId, setSelectedStatuteId] = useState<string>('cpl');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [explanations, setExplanations] = useState<Record<string, string>>({});
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isOpen && isBackendLikelyAvailable()) {
-      fetch(buildApiUrl('/api/statutes'))
-        .then((res) => {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (!res.ok || !ct.includes('application/json')) return null;
-          return res.json();
-        })
-        .then((data) => {
-          if (data?.success && Array.isArray(data.statutes) && data.statutes.length > 0) {
-            setStatutes(data.statutes);
-          }
-        })
-        .catch(() => {
-          // Keep built-in Saudi statutes library cleanly
-        });
-    }
-  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -127,22 +108,16 @@ export const StatutesDrawer: React.FC<StatutesDrawerProps> = ({ isOpen, onClose 
     setLoadingKey(key);
     setExpandedKey(key);
     try {
-      const attempt = await postApiJson<{ success?: boolean; answer?: string }>('/api/consult', {
-        question: `اشرح باختصار ودقة المادة (${articleNumber}) بعنوان "${title}" من ${currentStatute.name}، ونصها الحرفي: "${text}". بيّن: 1) المقصود النظامي، 2) أبرز التطبيقات العملية أمام المحاكم السعودية، 3) كيفية الاستناد إليها في الدفوع أو اللوائح الاعتراضية، دون اختلاق مواد غير واردة.`,
+      const answer = await consultStatuteArticleClient({
+        statuteName: currentStatute.name,
+        articleNumber,
+        title,
+        text,
       });
-      if (attempt.ok && attempt.data?.success && attempt.data?.answer) {
-        setExplanations((prev) => ({ ...prev, [key]: attempt.data!.answer! }));
-      } else {
-        setExplanations((prev) => ({
-          ...prev,
-          [key]: explainSaudiStatuteArticleInBrowser(
-            currentStatute.name,
-            articleNumber,
-            title,
-            text
-          ),
-        }));
-      }
+      setExplanations((prev) => ({
+        ...prev,
+        [key]: answer,
+      }));
     } catch {
       setExplanations((prev) => ({
         ...prev,

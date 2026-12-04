@@ -38,7 +38,7 @@ import {
 } from '../utils/legalMemoTemplates';
 import { SEVEN_RECONSIDERATION_GROUNDS } from '../utils/saudiDeadlineChecker';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
-import { postApiJson } from '../utils/apiClient';
+import { draftLegalMemorandumClient } from '../utils/geminiClientService';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 interface LegalMemorandaStudioProps {
@@ -194,29 +194,7 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
     };
 
     try {
-      const attempt = await postApiJson<{ success?: boolean; result?: DraftedMemorandumResult }>(
-        '/api/draft-legal-memo',
-        {
-          memoTypeId: targetType,
-          context: effectiveContext,
-          userPartyRole: partyRole,
-          clientRole: clientRole.trim(),
-          userNotes: userNotes.trim(),
-          reconsiderationReasonInput:
-            targetType === 'reconsideration_petition' ? reconsiderationReasonInput.trim() : '',
-          knowledgeDateInput:
-            targetType === 'reconsideration_petition' ? knowledgeDateInput.trim() : '',
-        }
-      );
-
-      if (attempt.ok && attempt.data?.success && attempt.data?.result?.draftText) {
-        setDraftResult(attempt.data.result);
-        setEditableText(attempt.data.result.draftText);
-        persistDraft(attempt.data.result.memoTitle || currentOption.title, attempt.data.result.draftText);
-        return;
-      }
-
-      const fallback = generateZeroHallucinationFallbackMemo({
+      const drafted = await draftLegalMemorandumClient({
         memoTypeId: targetType,
         context: effectiveContext,
         userPartyRole: partyRole,
@@ -227,9 +205,9 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
         knowledgeDateInput:
           targetType === 'reconsideration_petition' ? knowledgeDateInput.trim() : '',
       });
-      setDraftResult(fallback);
-      setEditableText(fallback.draftText);
-      persistDraft(fallback.memoTitle || currentOption.title, fallback.draftText);
+      setDraftResult(drafted);
+      setEditableText(drafted.draftText);
+      persistDraft(drafted.memoTitle || currentOption.title, drafted.draftText);
     } catch {
       const fallback = generateZeroHallucinationFallbackMemo({
         memoTypeId: targetType,
