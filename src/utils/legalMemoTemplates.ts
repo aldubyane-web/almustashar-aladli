@@ -277,19 +277,32 @@ export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNatu
   const isAppellate =
     Boolean(ctx?.isAppellateDeed) ||
     /محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف/u.test(courtIdentity) ||
-    /حكم\s+الاستئناف|أيدت\s+الدائرة|تأييد\s+الحكم|تعديل\s+الحكم\s+الابتدائي|نقض\s+الحكم\s+الابتدائي|إلغاء\s+الحكم\s+الابتدائي/u.test(
+    /حكم\s+الاستئناف|أيدت\s+الدائرة|تأييد\s+الحكم|تعديل\s+الحكم\s+الابتدائي|نقض\s+الحكم\s+الابتدائي|إلغاء\s+الحكم\s+الابتدائي|مؤيد\s+من\s+الاستئناف/u.test(
       combined
     );
+  const strippedNegatedFinality = combined.replace(
+    /(?:غير\s+نهائي|ليس\s+نهائي(?:اً)?|غير\s+قطعي|لم\s+يكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية)|لم\s+تكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية)|لا\s+يزال\s+ابتدائياً|قابل\s+للاستئناف\s+ولم\s+يصبح\s+نهائياً)/gu,
+    ' '
+  );
   const hasEnforceableFormula =
     Boolean(ctx?.hasEnforceableFormula) ||
-    /الصيغة\s+التنفيذية|مذيل\s+بالصيغة\s+التنفيذية|واجب\s+النفاذ|النفاذ\s+المعجل|سند\s+تنفيذي|صالح\s+للتنفيذ/u.test(
-      combined
+    /الصيغة\s+التنفيذية|مذيل\s+بالصيغة\s+التنفيذية|يُطلب\s+من\s+كافة\s+الوزارات|يطلب\s+من\s+كافة\s+الوزارات|الأجهزة\s+الحكومية\s+الأخرى\s+العمل\s+على\s+تنفيذ|استعمال\s+القوة\s+الجبرية|النسخة\s+التنفيذية|ختم\s+التنفيذ|واجب\s+النفاذ|واجب\s+التنفيذ|النفاذ\s+المعجل|سند\s+تنفيذي|صالح\s+للتنفيذ/u.test(
+      strippedNegatedFinality
     );
   const isFinal =
     Boolean(ctx?.isFinalOrDeadlineExceeded) ||
     isSupreme ||
     hasEnforceableFormula ||
-    /اكتسب\s+الصفة\s+النهائية|اكتسب\s+القطعية|مكتسب\s+للقطعية|بمضي\s+المدة|فوات\s+مدة\s+الاعتراض|حكم\s+نهائي|حكماً\s+نهائياً|نهائي\s+واجب\s+النفاذ|قطعي|غير\s+قابل\s+للاعتراض/u.test(
+    /اكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|اكتسبت\s+(?:الصفة\s+)?(?:النهائية|القطعية)|مكتسب(?:ة)?\s+(?:لل)?قطعية|أصبح\s+(?:الحكم\s+)?نهائياً|حاز\s+قوة\s+الأمر\s+المقضي|بمضي\s+المدة|بمضي\s+مدة\s+الاعتراض|بفوات\s+مدة\s+الاعتراض|فوات\s+مدة\s+الاعتراض|تأييد\s+الحكم\s+الابتدائي|مؤيد\s+من\s+الاستئناف|حكم\s+نهائي|حكماً\s+نهائياً|نهائي\s+واجب\s+النفاذ|نهائي\s+واجب\s+التنفيذ|قطعي(?:ة)?|غير\s+قابل\s+للاعتراض|نهائي\s+بات/u.test(
+      strippedNegatedFinality
+    );
+  const hasJudgmentMarkers =
+    Boolean(ctx?.isJudgmentDeed) ||
+    isSupreme ||
+    isAppellate ||
+    isFinal ||
+    hasEnforceableFormula ||
+    /صك\s+حكم|حكمت\s+الدائرة|حكمت\s+المحكمة|قضت\s+الدائرة|قررت\s+الدائرة|منطوق\s+الحكم|نص\s+الحكم|فلهذه\s+الأسباب\s+(?:حكمت|قضت|قررت)/u.test(
       combined
     );
   const hasExpertReport =
@@ -320,15 +333,17 @@ export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNatu
     ? 'صادر عن المحكمة العليا'
     : isAppellate
     ? 'استئناف'
-    : ctx?.isJudgmentDeed
-    ? 'ابتدائي'
+    : hasJudgmentMarkers
+    ? isFinal
+      ? 'حكم قضائي'
+      : 'ابتدائي'
     : 'مستند / أوراق دعوى';
 
   const finalityPart = hasEnforceableFormula
-    ? 'ومذيل بالصيغة التنفيذية / واجب النفاذ'
+    ? 'نهائي ومذيل بالصيغة التنفيذية / واجب النفاذ'
     : isFinal
     ? 'نهائي / مكتسب القطعية'
-    : ctx?.isJudgmentDeed
+    : hasJudgmentMarkers
     ? 'ابتدائي ضمن نطاق الفحص'
     : '';
 
@@ -948,12 +963,18 @@ export function buildMemoContextFromDeedJson(
       ? deedJson.صفة_المستخدم
       : 'unspecified');
 
+  const explicitFinalFlag =
+    typeof deedJson?.هل_الحكم_نهائي === 'string' &&
+    /^\s*نعم\b/u.test(deedJson.هل_الحكم_نهائي) &&
+    !/غير\s+نهائي|لم\s+يكتسب/u.test(deedJson.هل_الحكم_نهائي);
+
   const isFinalOrExceeded = Boolean(
     dl?.isDeadlineExceeded ||
       dl?.isFinalByText ||
       dl?.isSupremeCourtFinal ||
       standing?.هل_تجاوز_المدة ||
-      deedJson?.ملاحظات_بعد_فوات_المدة?.isTriggered
+      deedJson?.ملاحظات_بعد_فوات_المدة?.isTriggered ||
+      explicitFinalFlag
   );
 
   const courtIdentityOnly = `${c.المحكمة || ''} ${c.الدائرة || ''}`;
@@ -1021,9 +1042,10 @@ export function buildMemoContextFromDeedJson(
       Boolean(cleanOrUndefined(deedJson?.ملخص_الحكم_الابتدائي)),
     isSupremeCourtDeed:
       Boolean(dl?.isSupremeCourtFinal) || /المحكمة\s+العليا/u.test(courtIdentityOnly),
-    hasEnforceableFormula: /الصيغة\s+التنفيذية|واجب\s+النفاذ|النفاذ\s+المعجل|سند\s+تنفيذي/u.test(
-      enforcementCombined
-    ),
+    hasEnforceableFormula:
+      /الصيغة\s+التنفيذية|يُطلب\s+من\s+كافة\s+الوزارات|يطلب\s+من\s+كافة\s+الوزارات|استعمال\s+القوة\s+الجبرية|النسخة\s+التنفيذية|ختم\s+التنفيذ|واجب\s+النفاذ|واجب\s+التنفيذ|النفاذ\s+المعجل|سند\s+تنفيذي/u.test(
+        enforcementCombined
+      ),
     isFinalOrDeadlineExceeded: isFinalOrExceeded,
     isUrgent: Boolean(dl?.isUrgent),
     appealDaysAllowed:
@@ -1051,7 +1073,7 @@ export function buildMemoContextFromDeedJson(
 export function getRecommendedMemoType(ctx: LegalMemoContext | null): LegalMemoCategoryId {
   if (!ctx) return 'defense_reply';
   const nature = detectDeedNature(ctx);
-  if (ctx.isJudgmentDeed) {
+  if (ctx.isJudgmentDeed || nature.isFinal || nature.isAppellate || nature.isSupreme) {
     if (nature.isFinal || nature.isAppellate || nature.isSupreme) {
       return 'reconsideration_petition';
     }
@@ -1225,12 +1247,76 @@ export function generateZeroHallucinationFallbackMemo(params: {
   let reconsiderationGroundCited: string | undefined;
   let independentAdvisoryNotes: DraftedMemorandumResult['independentAdvisoryNotes'];
 
+  const buildPostFinalityPreJudgmentMismatchBlock = (
+    requestedMemoTitle: string,
+    proceduralReason: string
+  ) => {
+    const finalityCause = nature.isSupreme
+      ? 'صدور الحكم من المحكمة العليا بصفة نهائية باتة.'
+      : nature.hasEnforceableFormula
+      ? 'اكتساب الحكم الصفة النهائية القطعية وتذييله بالصيغة التنفيذية الواجبة النفاذ وفق ما ورد في الصك.'
+      : nature.isAppellate
+      ? 'صدور الحكم من محكمة الاستئناف وانتهاء مرحلة المرافعة الابتدائية.'
+      : 'اكتساب الحكم الصفة النهائية / القطعية (بمضي مدة الاعتراض النظامية أو لتأكيد نهائيته في نص الصك).';
+
+    deadlineAlert = `تنبيه نظامي ملزم: لا يمكن صياغة «${requestedMemoTitle}» بوصفها مرافعة جارية أو ضبط جلسة لأن الصك رقم (${deedNo}) حكم قضائي نهائي (${nature.natureLabel}) — ${finalityCause}`;
+    const alternatives = buildStandardPostDeadlineAlternatives(nature.isCriminal);
+    independentAdvisoryNotes = {
+      show: true,
+      title: `توضيح الموقف النظامي للحكم النهائي والبدائل الصحيحة بدلاً من (${requestedMemoTitle})`,
+      summary: `تبين من قراءة الصك رقم (${deedNo}) في القضية رقم (${caseNo}) الصادر من ${court} أنه حكم قضائي (${nature.natureLabel}) وليس ضبط جلسة أو دعوى قيد المرافعة؛ ولذلك تم مواءمة التوصية مع وضعه النظامي الفعلي وعرض البدائل الإجرائية الصحيحة بعد القطعية:`,
+      alternatives,
+    };
+
+    return `بسم الله الرحمن الرحيم
+
+[بيان نظامي ومواءمة إجرائية — عدم ملاءمة «${requestedMemoTitle}» لحكم قضائي نهائي / واجب التنفيذ]
+
+أولاً: خلاصة بيانات الصك كما وردت حرفياً في المستند المرفق:
+- رقم الصك: (${deedNo}) | رقم القضية: (${caseNo}) | تاريخ الصك: (${hijriDate})
+- المحكمة والدائرة المصدرة: ${court} — ${circuit}
+- طبيعة الصك وحالة القطعية: ${nature.natureLabel}
+- المدعي: ${plaintiff}
+- المدعى عليه: ${defendant}
+- منطوق الحكم حرفياً كما ورد في الصك:
+"${verdict}"
+${comprehensiveSummaryBlock ? `\nبيانات إضافية مستخلصة من الصك:\n${comprehensiveSummaryBlock}` : ''}
+${expertClean ? `\nما ورد بشأن تقرير الخبرة في الصك:\n${expertClean}` : ''}
+${reasoningFromDeed ? `\nخلاصة الأسباب الواردة في الصك:\n${reasoningFromDeed}` : ''}
+
+ثانياً: سبب عدم صياغة «${requestedMemoTitle}» ومواءمة الموقف مع حالة الحكم النهائية:
+- ${proceduralReason}
+- الحالة النظامية الفعلية للصك: ${finalityCause}
+- الأثر النظامي: بعد اكتساب الحكم القطعية أو تذييله بالصيغة التنفيذية يحوز حجية الأمر المقضي ويخرج من ولاية المرافعة الجارية، ويُنتقل إلى مسارات ما بعد القطعية أو التنفيذ القضائي وفق طبيعة القضية (${nature.natureLabel}).
+
+ثالثاً: المسارات والبدائل النظامية المتوافقة فعلياً مع وضع هذا الصك:
+${alternatives
+  .map((alt, idx) => `${idx + 1}. ${alt.title} (${alt.statutoryBasis}):\n   ${alt.guidance}`)
+  .join('\n\n')}
+${
+  detectedAmbiguities.length > 0
+    ? `\nرابعاً: مواضع إيضاح أو تحقق حسابي/إجرائي مستخرجة من نص الصك نفسه:\n${detectedAmbiguities
+        .map((a, idx) => `${idx + 1}. ${a.topic}: ${a.detailsFromDeed} — (يلزم التحقق من: ${a.verificationNeeded})`)
+        .join('\n')}`
+    : ''
+}${userExtra}
+
+---
+${MEMO_MANDATORY_DISCLAIMER}`;
+  };
+
   if (memoTypeId === 'defense_reply') {
-    const isPlaintiff = resolvedPartyRole === 'plaintiff';
-    const primaryRequest = isPlaintiff
-      ? '1. أصلياً: قبول ما ورد في هذه المذكرة من ردود وأسانيد والحكم بإجابة المدّعي إلى طلباته الثابتة في أوراق الدعوى وفق الوجه الشرعي والنظامي.'
-      : '1. أصلياً: قبول الدفوع الشكلية والموضوعية المبيّنة أعلاه والحكم بما يقتضيه الوجه الشرعي والنظامي وفق الثابت في الأوراق.';
-    draftText = `بسم الله الرحمن الرحيم
+    if (nature.isFinal || nature.hasEnforceableFormula || nature.isAppellate || nature.isSupreme) {
+      draftText = buildPostFinalityPreJudgmentMismatchBlock(
+        'مذكرة رد / دفاع',
+        'تُقدّم مذكرة الرد والدفاع أثناء نظر الدعوى وقبل إقفال باب المرافعة، ولا يصح افتراض أن المستند مجرد ضبط جلسة أو خصومة مفتوحة بعد صدور الحكم واكتسابه القطعية.'
+      );
+    } else {
+      const isPlaintiff = resolvedPartyRole === 'plaintiff';
+      const primaryRequest = isPlaintiff
+        ? '1. أصلياً: قبول ما ورد في هذه المذكرة من ردود وأسانيد والحكم بإجابة المدّعي إلى طلباته الثابتة في أوراق الدعوى وفق الوجه الشرعي والنظامي.'
+        : '1. أصلياً: قبول الدفوع الشكلية والموضوعية المبيّنة أعلاه والحكم بما يقتضيه الوجه الشرعي والنظامي وفق الثابت في الأوراق.';
+      draftText = `بسم الله الرحمن الرحيم
 
 ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
@@ -1275,6 +1361,7 @@ ${primaryRequest}
 
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
+    }
   } else if (memoTypeId === 'appeal_brief') {
     const allowedDays = context?.appealDaysAllowed || (context?.isUrgent ? 10 : 30);
 
@@ -1473,7 +1560,13 @@ ${userExtra}
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
   } else if (memoTypeId === 'expert_report_comment') {
-    draftText = `بسم الله الرحمن الرحيم
+    if (nature.isFinal || nature.hasEnforceableFormula || nature.isAppellate || nature.isSupreme) {
+      draftText = buildPostFinalityPreJudgmentMismatchBlock(
+        'مذكرة تعقيب على تقرير الخبرة',
+        'يُقدّم التعقيب على تقرير الخبرة قبل إقفال باب المرافعة وأثناء تداول الدعوى، بينما الصك المرفق حكم قضائي نهائي / استئنافي لا يصح التعامل معه بوصفه جلسة مرافعة جارية.'
+      );
+    } else {
+      draftText = `بسم الله الرحمن الرحيم
 
 ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
@@ -1492,10 +1585,10 @@ ${comprehensiveSummaryBlock ? `\nبيانات مكملة من المستند:\n$
 ثانياً: الملاحظات الفنية والنظامية على تقرير الخبرة (وفق نظام الإثبات المواد 110 - 122):
 1. مدى التزام التقرير بنطاق المأمورية المحددة في قرار الندب: يُستكمل بمراجعة قرار الندب وتقرير الخبير في ملف القضية.
 2. مدى مناقشة الخبير لكافة المستندات والبينات المقدمة من الأطراف: ${
-      context?.reasoningDefects?.length
-        ? context.reasoningDefects.join('؛ ')
-        : 'تُراجع المستندات التي أغفل التقرير مناقشتها وتُرفق جدولياً.'
-    }
+        context?.reasoningDefects?.length
+          ? context.reasoningDefects.join('؛ ')
+          : 'تُراجع المستندات التي أغفل التقرير مناقشتها وتُرفق جدولياً.'
+      }
 3. مدى كفاية التسبيب الفني والمنهجية المحاسبية/الهندسية المتبعة في النتيجة النهائية للتقرير: يُستكمل بتفصيل الفروقات الرقمية أو الفنية من واقع التقرير.
 ${userExtra}
 ثالثاً: الطلبات الختامية:
@@ -1510,8 +1603,15 @@ ${userExtra}
 
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
+    }
   } else if (memoTypeId === 'incidental_requests_defense') {
-    draftText = `بسم الله الرحمن الرحيم
+    if (nature.isFinal || nature.hasEnforceableFormula || nature.isAppellate || nature.isSupreme) {
+      draftText = buildPostFinalityPreJudgmentMismatchBlock(
+        'مذكرة بدفاع وطلبات عارضة',
+        'تُقدّم الطلبات العارضة قبل إقفال باب المرافعة في دعوى قائمة، ولا تنطبق على صك حكم نهائي أو مذيل بالصيغة التنفيذية؛ بل يتعين توجيه الإجراء إلى المسارات النظامية لما بعد القطعية.'
+      );
+    } else {
+      draftText = `بسم الله الرحمن الرحيم
 
 ${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
@@ -1543,6 +1643,7 @@ ${userExtra}
 
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
+    }
   } else {
     // correction_interpretation_request — معالجة ذكية شاملة لمواضع الغموض والحساب وطبيعة الصك
     const correctionStatute = nature.isCriminal

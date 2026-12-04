@@ -76,6 +76,7 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
     )
   );
   const [roleTouched, setRoleTouched] = useState(false);
+  const [memoTypeTouched, setMemoTypeTouched] = useState(Boolean(initialMemoType));
   const [userNotes, setUserNotes] = useState('');
   const [manualSourceText, setManualSourceText] = useState('');
   const [uploadedFileContext, setUploadedFileContext] = useState<LegalMemoContext | null>(null);
@@ -162,17 +163,19 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
         userPartyRole: partyRole,
       });
       const built = buildMemoContextFromDeedJson(parsedManual, partyRole);
+      const isManualJudgmentDeed =
+        Boolean(built.verbatimVerdict) ||
+        Boolean(built.isFinalOrDeadlineExceeded) ||
+        Boolean(built.hasEnforceableFormula) ||
+        /صك\s+حكم|حكمت\s+الدائرة|حكمت\s+المحكمة|قضت\s+الدائرة|قررت\s+الدائرة|منطوق\s+الحكم|الصيغة\s+التنفيذية|اكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية)|مكتسب\s+للقطعية|محكمة\s+الاستئناف|حكم\s+نهائي/u.test(
+          trimmed
+        );
       return {
         ...built,
         sourceLabel: 'نص مستند مُدخل يدوياً',
         rawTextExcerpt: trimmed,
         verbatimFacts: built.verbatimFacts || trimmed,
-        isJudgmentDeed:
-          trimmed.includes('صك') ||
-          trimmed.includes('حكمت الدائرة') ||
-          trimmed.includes('حكم') ||
-          trimmed.includes('منطوق') ||
-          trimmed.includes('الاستئناف'),
+        isJudgmentDeed: isManualJudgmentDeed,
       };
     }
     return null;
@@ -187,6 +190,27 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
     () => (hasValidSource ? detectDeedNature(effectiveContext) : null),
     [hasValidSource, effectiveContext]
   );
+
+  // Auto-align selected memo type when pasted text reveals a judgment or final/enforceable deed
+  useEffect(() => {
+    if (memoTypeTouched || context || uploadedFileContext || !hasValidSource || !effectiveContext) {
+      return;
+    }
+    const autoRec = getRecommendedMemoType(effectiveContext);
+    if (autoRec !== selectedType) {
+      setSelectedType(autoRec);
+    }
+  }, [
+    memoTypeTouched,
+    context,
+    uploadedFileContext,
+    hasValidSource,
+    effectiveContext?.isJudgmentDeed,
+    effectiveContext?.isFinalOrDeadlineExceeded,
+    effectiveContext?.hasEnforceableFormula,
+    effectiveContext?.isAppellateDeed,
+    effectiveContext?.isSupremeCourtDeed,
+  ]);
 
   const liveSuitability = useMemo(
     () =>
@@ -244,6 +268,7 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
   };
 
   const handleSelectMemoType = (typeId: LegalMemoCategoryId) => {
+    setMemoTypeTouched(true);
     setSelectedType(typeId);
     setErrorMessage(null);
   };

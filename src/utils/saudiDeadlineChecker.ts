@@ -260,6 +260,7 @@ export function evaluateSaudiAppealDeadline(params: {
   gregorianDate?: string | null;
   receiptDate?: string | null;
   finalityText?: string | null;
+  explicitFinalFlag?: string | null;
   verdictText?: string | null;
   courtName?: string | null;
   isUrgent?: boolean;
@@ -276,6 +277,11 @@ export function evaluateSaudiAppealDeadline(params: {
     params.courtName || '',
   ].join(' ');
 
+  // إزالة عبارات النفي الصريحة حتى لا يُحتسب "غير نهائي / لم يكتسب القطعية" كحكم نهائي
+  const textWithoutNegatedFinality = combinedText
+    .replace(/غير\s+(?:نهائي|قطعي|واجب\s+النفاذ|واجب\s+التنفيذ|مكتسب\s+(?:لل)?قطعية)/gu, '')
+    .replace(/لم\s+يكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)/gu, '');
+
   const isUrgent =
     Boolean(params.isUrgent) ||
     combinedText.includes('مستعجل') ||
@@ -291,27 +297,32 @@ export function evaluateSaudiAppealDeadline(params: {
     (combinedText.includes('رفض طلب النقض') ||
       combinedText.includes('عدم قبول النقض') ||
       combinedText.includes('حكم نهائي بات') ||
-      combinedText.includes('قرار المحكمة العليا'));
+      combinedText.includes('قرار المحكمة العليا') ||
+      combinedText.includes('تأييد حكم الاستئناف') ||
+      combinedText.includes('بتأييد النقض'));
 
   const isAppellateDeed =
-    combinedText.includes('محكمة الاستئناف') ||
-    combinedText.includes('الدائرة الاستئنافية') ||
-    combinedText.includes('تأييد الحكم') ||
-    combinedText.includes('إلغاء الحكم المستأنف') ||
-    combinedText.includes('حكم استئنافي');
+    /محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف|تأييد\s+الحكم|تأييد\s+ما\s+انتهت\s+إليه|مؤيد\s+من\s+(?:محكمة\s+)?الاستئناف|بتأييد\s+(?:محكمة\s+)?الاستئناف|إلغاء\s+الحكم\s+المستأنف|حكم\s+استئنافي|قرار\s+الاستئناف/u.test(
+      combinedText
+    );
+
+  const explicitFinalRaw = String(params.explicitFinalFlag || '').trim();
+  const hasExplicitFinalYes =
+    /^(?:نعم|قطعي|نهائي|مكتسب\s+(?:ال)?قطعية|واجب\s+(?:النفاذ|التنفيذ))/u.test(explicitFinalRaw) &&
+    !/^(?:لا|غير\s+نهائي|غير\s+قطعي)/u.test(explicitFinalRaw);
+
+  const hasEnforceableFormula =
+    /الصيغة\s+التنفيذية|ذ[ُ]?ي[ّ]?ل\s+بالصيغة\s+التنفيذية|مذيل\s+بالصيغة\s+التنفيذية|تذييل\s+الصك\s+بالصيغة\s+التنفيذية|ي[ُ]?طلب\s+من\s+كافة\s+الوزارات\s+والأجهزة\s+الحكومية|استعمال\s+القوة\s+الجبرية\s+عن\s+طريق\s+الشرطة|واجب\s+النفاذ|واجب\s+التنفيذ|صالح\s+للتنفيذ|سند\s+تنفيذي/u.test(
+      textWithoutNegatedFinality
+    );
 
   const isFinalByText =
     isSupremeCourtFinal ||
-    combinedText.includes('اكتسب القطعية') ||
-    combinedText.includes('اكتسب الحكم القطعية') ||
-    combinedText.includes('اكتسب الحكم الصفة القطعية') ||
-    combinedText.includes('اكتسب الصفة النهائية') ||
-    combinedText.includes('بمضي المدة') ||
-    combinedText.includes('حكم قطعي') ||
-    combinedText.includes('حكم نهائي') ||
-    combinedText.includes('ذُيّل بالصيغة التنفيذية') ||
-    combinedText.includes('الصيغة التنفيذية') ||
-    combinedText.includes('واجب النفاذ');
+    hasExplicitFinalYes ||
+    hasEnforceableFormula ||
+    /اكتسب(?:ت)?\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:القطعية|النهائية)|مكتسب(?:ة)?\s+(?:لل)?قطعية|اكتساب(?:ه)?\s+(?:الصفة\s+)?(?:القطعية|النهائية)|أصبح\s+(?:الحكم\s+)?(?:نهائياً|نهائيا|قطعياً|قطعيا|واجب\s+(?:النفاذ|التنفيذ))|صار\s+(?:الحكم\s+)?(?:نهائياً|قطعياً)|بات\s+(?:الحكم\s+)?(?:نهائياً|قطعياً)|حاز\s+(?:قوة\s+الأمر\s+المقضي|الحجية)|بمضي\s+(?:المدة|مدة\s+الاعتراض)|بفوات\s+(?:مدة|ميعاد)\s+الاعتراض|لفوات\s+(?:مدة|ميعاد)\s+الاعتراض|انقضاء\s+مدة\s+الاعتراض|عدم\s+تقديم\s+اعتراض\s+خلال\s+المدة|حكم\s+قطعي|حكماً\s+قطعياً|حكم\s+نهائي|حكماً\s+نهائياً|تأييد\s+الحكم\s+الابتدائي|مؤيد\s+من\s+(?:محكمة\s+)?الاستئناف|بتأييد\s+(?:محكمة\s+)?الاستئناف/u.test(
+      textWithoutNegatedFinality
+    );
 
   // Prefer explicit receipt date > Gregorian deed date > Hijri deed date
   let parsedDate: Date | null = null;

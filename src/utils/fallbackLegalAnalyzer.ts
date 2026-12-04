@@ -144,13 +144,17 @@ export function generateSaudiLegalAnalysisFallback(
     });
   }
 
-  // 5. Extract Verdict Verbatim (Zero Alteration)
+  // 5. Extract Verdict Verbatim (Zero Alteration — scan all matches and prefer the final operative verdict)
   let fullVerdictText = M;
   const verdictHeaderRegex =
-    /(?:حكمت الدائرة بالآتي|حكمت الدائرة بما يلي|لذلك حكمت المحكمة|فقد قضت الدائرة|منطوق الحكم القضائي|منطوق الحكم)[\s:]*([\s\S]*?)(?=\n\s*(?:\[?\s*مدد الاعتراض|أفهمت الدائرة|وبذلك رفعت الجلسة|عضوية|والله الموفق|$))/i;
-  const vMatch = text.match(verdictHeaderRegex);
-  if (vMatch && vMatch[1].trim().length > 5) {
-    fullVerdictText = vMatch[1].trim();
+    /(?:فلهذه\s+الأسباب\s+(?:حكمت|قضت|قررت)\s+(?:الدائرة|المحكمة)|لذلك\s+(?:حكمت|قضت|قررت)\s+(?:الدائرة|المحكمة)|حكمت\s+الدائرة(?:\s+بالآتي|\s+بما\s+يلي)?|قضت\s+الدائرة(?:\s+بالآتي|\s+بما\s+يلي)?|قررت\s+الدائرة(?:\s+بالآتي|\s+بما\s+يلي)?|حكمت\s+المحكمة(?:\s+بالآتي|\s+بما\s+يلي)?|أيدت\s+الدائرة\s+الحكم|فقد\s+قضت\s+الدائرة|منطوق\s+الحكم\s+القضائي|منطوق\s+الحكم|نص\s+الحكم)[\s:؛\-]*([\s\S]*?)(?=\n\s*(?:\[?\s*مدد\s+الاعتراض|أفهمت\s+الدائرة|وبذلك\s+رفعت\s+الجلسة|عضوية|رئيس\s+الدائرة|ختم\s+المحكمة|يُطلب\s+من\s+كافة\s+الوزارات|يطلب\s+من\s+كافة\s+الوزارات|والله\s+الموفق)|$)/gi;
+  const allVerdictMatches = Array.from(text.matchAll(verdictHeaderRegex));
+  for (let i = allVerdictMatches.length - 1; i >= 0; i--) {
+    const candidate = (allVerdictMatches[i]?.[1] || '').trim();
+    if (candidate.length > 5) {
+      fullVerdictText = candidate;
+      break;
+    }
   }
 
   let classification: 'إدانة' | 'براءة' | 'رد دعوى' | 'إلزام مالي' | 'فسخ عقد' | 'حكم مستعجل' | 'أخرى' = 'أخرى';
@@ -182,7 +186,7 @@ export function generateSaudiLegalAnalysisFallback(
   const statutoryArticlesApplied = explicitArticlesInDeed.length > 0 ? explicitArticlesInDeed : [M];
 
   // Extract reasoning lines if present
-  const reasonsBlockMatch = text.match(/(?:أسباب وتسبيب الحكم|الأسباب|فبناءً على ما تقدم)[\s:]*([\s\S]*?)(?=\n\s*(?:\[?\s*ثالثاً|منطوق الحكم|حكمت الدائرة|$))/i);
+  const reasonsBlockMatch = text.match(/(?:أسباب وتسبيب الحكم|الأسباب|فبناءً على ما تقدم)[\s:]*([\s\S]*?)(?=\n\s*(?:\[?\s*ثالثاً|منطوق\s+الحكم|حكمت\s+الدائرة|قضت\s+الدائرة|فلهذه\s+الأسباب)|$)/i);
   const reasoningLines = reasonsBlockMatch
     ? reasonsBlockMatch[1]
         .split('\n')

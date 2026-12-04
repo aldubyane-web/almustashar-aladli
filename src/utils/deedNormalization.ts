@@ -480,6 +480,11 @@ export function normalizePrioritizedRecommendations(
   deadlineCheck: DeadlineEvaluationResult,
   fallbackText = MISSING_DATA_PLACEHOLDER
 ): PrioritizedRecommendation[] {
+  const isFinal =
+    deadlineCheck.isDeadlineExceeded ||
+    deadlineCheck.isFinalByText ||
+    deadlineCheck.isSupremeCourtFinal;
+
   if (Array.isArray(rawRecs) && rawRecs.length > 0) {
     const mapped = rawRecs
       .map((item: any): PrioritizedRecommendation | null => {
@@ -506,15 +511,27 @@ export function normalizePrioritizedRecommendations(
       })
       .filter((x): x is PrioritizedRecommendation => Boolean(x));
 
-    if (mapped.length > 0) return mapped;
+    // إذا كان الحكم مكتسباً للقطعية أو نهائياً، استبعد أي توصية متناقضة تفترض أنه ضبط جلسة أو توصي بالاستئناف العادي
+    const aligned = isFinal
+      ? mapped.filter((rec) => {
+          const txt = `${rec.stepTitle} ${rec.actionDetails}`;
+          const contradictsFinality =
+            /(?:تقديم|رفع|قيد|تقييد|إعداد)\s+(?:لائحة\s+)?(?:استئناف|اعتراض\s+بالاستئناف)|قبل\s+إقفال\s+باب\s+المرافعة|انتظار\s+صدور\s+الحكم|مجرد\s+ضبط\s+جلسة|لم\s+يكتسب\s+القطعية/u.test(
+              txt
+            ) &&
+            !/التماس|النقض|غير\s+جائز|لا\s+يقبل\s+الاستئناف|بعد\s+القطعية/u.test(txt);
+          return !contradictsFinality;
+        })
+      : mapped;
+
+    if (aligned.length > 0) return aligned;
   }
 
-  const isFinal = deadlineCheck.isDeadlineExceeded || deadlineCheck.isFinalByText;
   return [
     {
       priority: 'قصوى',
       stepTitle: isFinal
-        ? 'التحقق من تاريخ إيداع نسخة الحكم في ناجز ودراسة المسارات البديلة'
+        ? 'الحكم مكتسب للقطعية / نهائي — اعتماد المسارات التنفيذية أو الاستثنائية النظامية فقط'
         : 'التحقق من المهلة النظامية للاعتراض عبر ناجز وإعداد الإجراء المناسب',
       actionDetails: deadlineCheck.statusDetail,
       statutoryBasis: deadlineCheck.statutoryBasis,
@@ -615,9 +632,18 @@ export function normalizeHighAccuracyDeedResult(
           hijriDate: caseInfo['تاريخ_الصك_هجري'],
           gregorianDate: caseInfo['تاريخ_الصك_ميلادي'],
           receiptDate: caseInfo['تاريخ_استلام_النسخة'],
-          finalityText: `${parsed['هل_الحكم_نهائي'] || ''} ${parsed['الصفة_النهائية'] || ''} ${
-            standingInfo['الحالة'] || ''
-          }`,
+          explicitFinalFlag: typeof parsed['هل_الحكم_نهائي'] === 'string' ? parsed['هل_الحكم_نهائي'] : '',
+          finalityText: [
+            parsed['هل_الحكم_نهائي'],
+            parsed['الصفة_النهائية'],
+            parsed['حالة_الصيغة_التنفيذية'],
+            parsed['الاستئناف_والنقض'],
+            parsed['اسباب_الاستئناف_واثره'],
+            standingInfo['الحالة'],
+            standingInfo['ملخص_الموقف'],
+          ]
+            .filter((v) => typeof v === 'string' && v.trim())
+            .join(' '),
           verdictText: typeof parsed['منطوق_الحكم_حرفيا'] === 'string' ? parsed['منطوق_الحكم_حرفيا'] : '',
           courtName: `${caseInfo['المحكمة'] || ''} ${caseInfo['الدائرة'] || ''} ${
             caseInfo['نوع_القضية'] || ''
@@ -710,8 +736,39 @@ export function normalizeHighAccuracyDeedResult(
       ملخص_الموقف: deadlineCheck.statusDetail,
     },
     فحص_مدد_الاعتراض: deadlineCheck,
-    هل_الحكم_نهائي: cleanVal(parsed['هل_الحكم_نهائي']),
-    الصفة_النهائية: cleanVal(parsed['الصفة_النهائية']),
+    هل_الحكم_نهائي: (() => {
+      const rawFinal = cleanVal(parsed['هل_الحكم_نهائي']);
+      const isComputedFinal =
+        deadlineCheck.isSupremeCourtFinal ||
+        deadlineCheck.isFinalByText ||
+        deadlineCheck.isDeadlineExceeded;
+      if (
+        isComputedFinal &&
+        (rawFinal === fallbackText ||
+          /^(?:لا|غير\s+نهائي|غير\s+قطعي|ابتدائي|حسب\s+تذييل)/u.test(rawFinal))
+      ) {
+        const enfRaw = String(parsed['حالة_الصيغة_التنفيذية'] || '');
+        if (deadlineCheck.isSupremeCourtFinal) {
+          return 'نعم — حكم نهائي بات صادر من المحكمة العليا';
+        }
+        if (/الصيغة\s+التنفيذية|واجب\s+(?:التنفيذ|النفاذ)/u.test(enfRaw)) {
+          return 'نعم — حكم نهائي واجب التنفيذ (مذيّل بالصيغة التنفيذية)';
+        }
+        return `نعم — ${deadlineCheck.statusLabel}`;
+      }
+      return rawFinal;
+    })(),
+    الصفة_النهائية: (() => {
+      const rawDesc = cleanVal(parsed['الصفة_النهائية']);
+      const isComputedFinal =
+        deadlineCheck.isSupremeCourtFinal ||
+        deadlineCheck.isFinalByText ||
+        deadlineCheck.isDeadlineExceeded;
+      if (isComputedFinal && rawDesc === fallbackText) {
+        return deadlineCheck.statusDetail;
+      }
+      return rawDesc;
+    })(),
     الاستئناف_والنقض: cleanVal(parsed['الاستئناف_والنقض']),
     التماس_اعادة_النظر: {
       هل_يقبل_التماس: String(petitionInfo['هل_يقبل_التماس'] || 'ممكن بتوافر إحدى الحالات السبع'),

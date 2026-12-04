@@ -108,11 +108,10 @@ function hasCriticalMissingDeedFields(result: any): boolean {
   const c = result.بيانات_القضية || {};
   const missingBothDates =
     isMissingDeedField(c.تاريخ_الصك_هجري) && isMissingDeedField(c.تاريخ_الصك_ميلادي);
-  const missingIdsAndVerdict =
-    isMissingDeedField(c.رقم_الصك) &&
-    isMissingDeedField(c.رقم_القضية) &&
-    isMissingDeedField(result.منطوق_الحكم_حرفيا);
-  return missingBothDates || missingIdsAndVerdict;
+  const missingBothIds =
+    isMissingDeedField(c.رقم_الصك) && isMissingDeedField(c.رقم_القضية);
+  const missingVerdict = isMissingDeedField(result.منطوق_الحكم_حرفيا);
+  return missingBothDates || missingBothIds || missingVerdict;
 }
 
 function mergeVisualDeedResult(
@@ -139,17 +138,59 @@ function mergeVisualDeedResult(
     }
   }
 
+  const mergedPenalties = { ...(primary.العقوبات || {}) };
+  const visualPenalties = visual.العقوبات || {};
+  for (const key of Object.keys(visualPenalties)) {
+    if (isMissingDeedField(mergedPenalties[key]) && !isMissingDeedField(visualPenalties[key])) {
+      mergedPenalties[key] = visualPenalties[key];
+    }
+  }
+
+  const pickBestText = (a: any, b: any) =>
+    !isMissingDeedField(a) ? a : !isMissingDeedField(b) ? b : a;
+
+  const primaryFinal = String(primary.هل_الحكم_نهائي || '');
+  const visualFinal = String(visual.هل_الحكم_نهائي || '');
+  const visualProvesFinal =
+    /^(?:نعم|قطعي|نهائي|مكتسب|واجب)/u.test(visualFinal.trim()) ||
+    /القطعية|الصيغة\s+التنفيذية|واجب\s+(?:النفاذ|التنفيذ)/u.test(
+      `${visual.حالة_الصيغة_التنفيذية || ''} ${visual.الصفة_النهائية || ''}`
+    );
+
   const mergedPayload = {
     ...primary,
     بيانات_القضية: mergedCase,
     الاطراف: mergedParties,
-    الوقائع: !isMissingDeedField(primary.الوقائع) ? primary.الوقائع : visual.الوقائع,
-    التهمة_والمادة_النظامية: !isMissingDeedField(primary.التهمة_والمادة_النظامية)
-      ? primary.التهمة_والمادة_النظامية
-      : visual.التهمة_والمادة_النظامية,
-    منطوق_الحكم_حرفيا: !isMissingDeedField(primary.منطوق_الحكم_حرفيا)
-      ? primary.منطوق_الحكم_حرفيا
-      : visual.منطوق_الحكم_حرفيا,
+    العقوبات: mergedPenalties,
+    الوقائع: pickBestText(primary.الوقائع, visual.الوقائع),
+    التهمة_والمادة_النظامية: pickBestText(
+      primary.التهمة_والمادة_النظامية,
+      visual.التهمة_والمادة_النظامية
+    ),
+    ملخص_الحكم_الابتدائي: pickBestText(
+      primary.ملخص_الحكم_الابتدائي,
+      visual.ملخص_الحكم_الابتدائي
+    ),
+    اسباب_الاستئناف_واثره: pickBestText(
+      primary.اسباب_الاستئناف_واثره,
+      visual.اسباب_الاستئناف_واثره
+    ),
+    منطوق_الحكم_حرفيا: pickBestText(primary.منطوق_الحكم_حرفيا, visual.منطوق_الحكم_حرفيا),
+    حالة_الصيغة_التنفيذية:
+      visualProvesFinal && !isMissingDeedField(visual.حالة_الصيغة_التنفيذية)
+        ? visual.حالة_الصيغة_التنفيذية
+        : pickBestText(primary.حالة_الصيغة_التنفيذية, visual.حالة_الصيغة_التنفيذية),
+    هل_الحكم_نهائي:
+      visualProvesFinal && (!primaryFinal || /^(?:لا|غير|ابتدائي|حسب)/u.test(primaryFinal.trim()))
+        ? visual.هل_الحكم_نهائي
+        : pickBestText(primary.هل_الحكم_نهائي, visual.هل_الحكم_نهائي),
+    الصفة_النهائية:
+      visualProvesFinal && !isMissingDeedField(visual.الصفة_النهائية)
+        ? visual.الصفة_النهائية
+        : pickBestText(primary.الصفة_النهائية, visual.الصفة_النهائية),
+    الاستئناف_والنقض: pickBestText(primary.الاستئناف_والنقض, visual.الاستئناف_والنقض),
+    // إعادة احتساب فحص المدد من البيانات المدمجة الكاملة
+    فحص_مدد_الاعتراض: undefined,
   };
 
   return normalizeHighAccuracyDeedResult(mergedPayload, {
@@ -198,7 +239,7 @@ export async function analyzeJudgmentDeedClient(params: {
       extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
       totalPages = extractedPdf.totalPages;
       if (extractedPdf.isGarbled) {
-        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 6);
+        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 12);
         renderedPageImages = rendered.images;
         if (rendered.totalPages) totalPages = rendered.totalPages;
       }
@@ -212,11 +253,19 @@ export async function analyzeJudgmentDeedClient(params: {
       ? extractedPdf.text
       : '';
 
+  // عند طول النص، نحتفظ بالترويسة الأولى + التذييل الأخير بالكامل لعدم بتر المنطوق وتأكيد القطعية في الصفحات الأخيرة
+  const preserveHeadAndTailText = (txt: string, maxLen = 60000): string => {
+    if (txt.length <= maxLen) return txt;
+    const headLen = 35000;
+    const tailLen = maxLen - headLen;
+    return `${txt.slice(0, headLen)}\n\n[... تم اختصار منتصف النص الطويل مع الإبقاء الكامل على الصفحات الأولى والأخيرة ...]\n\n${txt.slice(-tailLen)}`;
+  };
+
   const requestDocumentText =
     params.documentText && params.documentText.trim().length >= 20
-      ? params.documentText
+      ? preserveHeadAndTailText(params.documentText, 60000)
       : cleanLocalPdfText
-        ? cleanLocalPdfText.slice(0, 35000)
+        ? preserveHeadAndTailText(cleanLocalPdfText, 60000)
         : undefined;
 
   const serverRes = await postGeminiApi<{
@@ -258,7 +307,7 @@ export async function analyzeJudgmentDeedClient(params: {
       hasCriticalMissingDeedFields(normalized)
     ) {
       try {
-        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 6);
+        const rendered = await renderPdfPagesToImagesInBrowser(params.file, 12);
         if (rendered.images.length > 0) {
           if (rendered.totalPages) totalPages = rendered.totalPages;
           const visualRes = await postGeminiApi<{
@@ -594,9 +643,15 @@ export async function draftLegalMemorandumClient(params: {
     ? `\nتحذير صارم بشأن نوع القضية (${nature.natureLabel}): هذه القضية غير جزائية؛ يُحظر حظراً مطلقاً ذكر «نظام الإجراءات الجزائية» أو مصطلحات «القبض، التفتيش، التلبس، السجن، براءة، المادة 194، المادة 204» أو أي قوالب جنائية. التزم حصراً بالأنظمة الملائمة: ${suitability.recommendedStatutes.join('، ')}.`
     : '';
 
-  const finalAppealStopRule =
-    resolvedType === 'appeal_brief' && (nature.isFinal || nature.isAppellate || nature.isSupreme)
-      ? `\nقاعدة إيقاف الاستئناف على الحكم النهائي (إلزامية): هذا الصك حالته (${nature.natureLabel}) وقد اكتسب القطعية أو صدر من الاستئناف/المحكمة العليا؛ لذلك يُمنع صياغة لائحة استئناف تقليدية عليه. صُغ بدلاً من ذلك بياناً نظامياً منضبطاً يوضح حالة الحكم النهائية كما وردت في الصك وآثارها والبدائل النظامية المتاحة (النقض أمام المحكمة العليا إن كان استئنافياً ضمن المدة، التماس إعادة النظر بمادته الموافقة، طلب تصحيح/تفسير، أو المعالجة التنفيذية) بالاعتماد على وقائع الصك الفعلية فقط.`
+  const isPreJudgmentOrAppealMemo =
+    resolvedType === 'appeal_brief' ||
+    resolvedType === 'defense_reply' ||
+    resolvedType === 'incidental_requests_defense' ||
+    resolvedType === 'expert_report_comment';
+
+  const finalJudgmentStopRule =
+    isPreJudgmentOrAppealMemo && (nature.isFinal || nature.hasEnforceableFormula || nature.isAppellate || nature.isSupreme)
+      ? `\nقاعدة مواءمة المذكرة مع حالة الحكم النهائية (ملزمة): هذا الصك حالته الفعلية (${nature.natureLabel}) وقد صدر فيه حكم واكتسب القطعية أو أصبح نهائياً/واجب التنفيذ أو صدر من الاستئناف/المحكمة العليا؛ لذلك يُمنع افتراض أنه مجرد «ضبط جلسة» أو حكم ابتدائي غير نهائي، ويُمنع صياغة لائحة استئناف عادية أو مذكرة دفاع قبل قفل المرافعة عليه. وضّح صراحة في مقدمة النص حالته النهائية/التنفيذية ومنطوقه الحرفي، ثم وجّه المسودة والبدائل النظامية إلى وضعه القانوني الفعلي (النقض أمام المحكمة العليا إن كان استئنافياً ضمن المدة، التماس إعادة النظر عند توافر أحد أسبابه الحصرية، طلب تصحيح/تفسير عند وجود خطأ مادي أو لبس، أو إجراءات التنفيذ/منازعة التنفيذ/التسوية عبر تراضي).`
       : '';
 
   const partyPerspectiveInstruction =
@@ -612,7 +667,7 @@ export async function draftLegalMemorandumClient(params: {
 نوع المذكرة المطلوب: «${meta.title}» (${meta.subtitle}).
 طبيعة الصك أو المستند المرصودة: «${nature.natureLabel}».
 السند النظامي الملائم لطبيعة هذا المستند: ${suitability.recommendedStatutes.join(' ؛ ')}.
-${partyPerspectiveInstruction}${nonCriminalStrictRule}${finalAppealStopRule}
+${partyPerspectiveInstruction}${nonCriminalStrictRule}${finalJudgmentStopRule}
 
 نتيجة فحص ملاءمة الإجراء والنظام لطبيعة الصك (ملزمة):
 - مستوى الملاءمة: ${suitability.level}
@@ -628,10 +683,10 @@ ${
 }
 
 ضوابط إلزامية صارمة (تُطبق ديناميكياً على كل صك مختلف دون قوالب جاهزة):
-1. القراءة الشاملة والتوليد الديناميكي من الصك: ابنِ كل فقرة في المذكرة مباشرةً على وقائع المستند المرفق وبياناته الحقيقية (أطراف الدعوى، أرقام الصك والقضية والتواريخ، المحكمة والدائرة، الوقائع، تقرير الخبير أو الأدلة إن وُجدت، الأسباب، الحكم الابتدائي وأثر الاستئناف إن وُجد، المنطوق حرفياً، وحالة الحكم: ابتدائي/مستأنف/مكتسب القطعية). يُمنع نسخ عبارات إنشائية محفوظة لا تمت بصلة لوقائع الصك.
+1. القراءة الشاملة والتوليد الديناميكي من الصك: ابنِ كل فقرة في المذكرة مباشرةً على وقائع المستند المرفق وبياناته الحقيقية (أطراف الدعوى بأسمائهم الثلاثية والرباعية واللقب، أرقام الصك والقضية والتواريخ الدقيقة، المبالغ المالية حرفياً مع العملة دون تشويه رموزها، المحكمة والدائرة، الوقائع، تقرير الخبير أو الأدلة إن وُجدت، الأسباب، الحكم الابتدائي وأثر الاستئناف إن وُجد، المنطوق حرفياً، وحالة الحكم الفعلية: ابتدائي/مستأنف/مكتسب القطعية/واجب التنفيذ). يُمنع نسخ عبارات إنشائية محفوظة لا تمت بصلة لوقائع الصك.
 2. معالجة مواضع الغموض والتباين بذكاء نظامي: عند صياغة «طلب تصحيح أو تفسير حكم» أو أي مذكرة أخرى، صُغ بوضوح داخل المسودة النقاط الفعلية التي تستدعي الإيضاح أو الحساب والمستخرجة من نص الصك نفسه، وأشر بدقة إلى البيانات الناقصة التي تتطلب التحقق من ملف القضية أو ملاحظات المستخدم بدلاً من ترك لب المذكرة مجرد عبارة جوفاء.
-3. التكيف التام مع نوع القضية ودرجة الحكم: التزم بالأنظمة السعودية الموافقة لطبيعة الصك حصراً (في العقود والمقاولات: نظام المعاملات المدنية والمرافعات الشرعية والإثبات؛ في التجارية: نظام المحاكم التجارية؛ في العمالية: نظام العمل؛ في الأحوال الشخصية: نظام الأحوال الشخصية؛ وفي الجزائية فقط: نظام الإجراءات الجزائية). وإذا كان مستوى الملاءمة (mismatch أو review_needed)، أدرج في مقدمة المسودة تنبيهاً نظامياً واضحاً.
-4. الدقة والانضباط التام: يُمنع منعاً باتاً اختلاق أي وقائع أو تواريخ أو مبالغ أو أسماء أو أرقام صكوك أو مواد نظامية غير واردة في الصك. أي بيان غير وارد في الصك ويحتاج المستخدم لاستكماله بنفسه يُوضع له وسم واضح: ${MEMO_MISSING_PLACEHOLDER}.
+3. التكيف التام مع نوع القضية وحالة القطعية: التزم بالأنظمة السعودية الموافقة لطبيعة الصك حصراً (في العقود والمقاولات: نظام المعاملات المدنية والمرافعات الشرعية والإثبات؛ في التجارية: نظام المحاكم التجارية؛ في العمالية: نظام العمل؛ في الأحوال الشخصية: نظام الأحوال الشخصية؛ وفي الجزائية فقط: نظام الإجراءات الجزائية). وإذا ثبت اكتساب الحكم القطعية أو الصيغة التنفيذية، فصرّح بذلك بوضوح في المسودة واجعلها متوافقة مع وضعه النهائي الفعلي بدلاً من افتراض أنه مجرد ضبط جلسة أو حكم ابتدائي غير نهائي.
+4. الدقة الحرفية والانضباط التام: التزم بنقل أسماء الأطراف (الثلاثية والرباعية واللقب)، وأرقام الصكوك والقضايا، والتواريخ، والمبالغ المالية حرفياً كما وردت في المستند دون تحريف أو استبدال رموز الأرقام والمبالغ بنصوص مشوّهة أو تواريخ غير مطابقة للسياق. يُمنع اختلاق أي وقائع من خارج النص، وأي بيان غير وارد في الصك يُوضع له وسم واضح: ${MEMO_MISSING_PLACEHOLDER}.
 5. نظّم المذكرة بعناوين قضائية سعودية واضحة متسقة مع موضوع القضية الفعلي.
 6. اختم نص المذكرة (draftText) بإخلاء المسؤولية الإلزامي: "${MEMO_MANDATORY_DISCLAIMER}"
 

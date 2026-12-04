@@ -96,6 +96,8 @@ function countJudicialAnchors(text: string): number {
 export function normalizeExtractedArabicPdfText(raw: string): string {
   if (!raw) return '';
   let text = raw
+    // تحويل رمز الريال السعودي (\uFDFC أو \u20C1) إلى « ريال » قبل NFKC لمنع التصاقه بالأرقام أو تشوّهه
+    .replace(/[\uFDFC\u20C1]/g, ' ريال ')
     .normalize('NFKC')
     .replace(/\u0000/g, '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u061C\u00AD]/g, '')
@@ -111,8 +113,8 @@ export function normalizeExtractedArabicPdfText(raw: string): string {
 
     const origScore = countJudicialAnchors(trimmed);
     const reversedAll = Array.from(trimmed).reverse().join('');
-    // عند العكس، أعد أرقام التواريخ والأعداد المتصلة لترتيبها الصحيح
-    const reversedFixedNums = reversedAll.replace(/\d+(?:[\/\-.:]\d+)*/g, (numToken) =>
+    // عند العكس، أعد أرقام التواريخ والمبالغ المالية (بما فيها الفواصل العشرية وفواصل الآلاف) لترتيبها الصحيح
+    const reversedFixedNums = reversedAll.replace(/\d+(?:[\/\-.:,]\d+)*/g, (numToken) =>
       Array.from(numToken).reverse().join('')
     );
     const revScore = countJudicialAnchors(reversedFixedNums);
@@ -134,14 +136,34 @@ export function normalizeExtractedArabicPdfText(raw: string): string {
 
   text = fixedLines.join('\n');
 
-  // إصلاح سنوات هجرية/ميلادية معكوسة الأرقام (مثل 6441/50/21 -> 1446/05/12)
-  text = text.replace(/\b([0-9]{2})41([\/\-])([0-9]{1,2})\2([0-9]{1,2})\b/g, (_m, revY, sep, mm, dd) => {
-    const y = `14${revY[1]}${revY[0]}`;
-    return `${y}${sep}${mm}${sep}${dd}`;
+  // إصلاح سنوات هجرية معكوسة الأرقام فقط عندما يُثبت التطابق صحة السنة الهجرية (1400-1460) والشهر واليوم
+  text = text.replace(/\b([0-9]{2})41([\/\-])([0-9]{1,2})\2([0-9]{1,2})\b/g, (full, revY, sep, p2, p3) => {
+    const y = Number(`14${revY[1]}${revY[0]}`);
+    const m = Number(p2);
+    const d = Number(p3);
+    if (y >= 1400 && y <= 1460 && m >= 1 && m <= 12 && d >= 1 && d <= 30) {
+      return `${y}${sep}${p2}${sep}${p3}`;
+    }
+    const revM = Number(Array.from(p2).reverse().join(''));
+    const revD = Number(Array.from(p3).reverse().join(''));
+    if (y >= 1400 && y <= 1460 && revM >= 1 && revM <= 12 && revD >= 1 && revD <= 30) {
+      return `${y}${sep}${String(revM).padStart(2, '0')}${sep}${String(revD).padStart(2, '0')}`;
+    }
+    return full;
   });
-  text = text.replace(/\b([0-9]{1,2})([\/\-])([0-9]{1,2})\2([0-9]{2})41\b/g, (_m, dd, sep, mm, revY) => {
-    const y = `14${revY[1]}${revY[0]}`;
-    return `${dd}${sep}${mm}${sep}${y}`;
+  text = text.replace(/\b([0-9]{1,2})([\/\-])([0-9]{1,2})\2([0-9]{2})41\b/g, (full, p1, sep, p2, revY) => {
+    const y = Number(`14${revY[1]}${revY[0]}`);
+    const d = Number(p1);
+    const m = Number(p2);
+    if (y >= 1400 && y <= 1460 && m >= 1 && m <= 12 && d >= 1 && d <= 30) {
+      return `${p1}${sep}${p2}${sep}${y}`;
+    }
+    const revD = Number(Array.from(p1).reverse().join(''));
+    const revM = Number(Array.from(p2).reverse().join(''));
+    if (y >= 1400 && y <= 1460 && revM >= 1 && revM <= 12 && revD >= 1 && revD <= 30) {
+      return `${String(revD).padStart(2, '0')}${sep}${String(revM).padStart(2, '0')}${sep}${y}`;
+    }
+    return full;
   });
 
   return text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
@@ -332,7 +354,7 @@ export async function extractTextFromPdfFileInBrowser(
  */
 export async function renderPdfPagesToImagesInBrowser(
   file: File,
-  maxPages = 6
+  maxPages = 12
 ): Promise<{ images: RenderedPdfPageImage[]; totalPages: number }> {
   if (typeof document === 'undefined') {
     return { images: [], totalPages: 1 };
@@ -351,13 +373,17 @@ export async function renderPdfPagesToImagesInBrowser(
     const pdfDoc = await loadingTask.promise;
     const totalPages = pdfDoc.numPages || 1;
 
-    // اختيار الصفحات الأولى + الصفحة الأخيرة دائماً (حيث ترد التواريخ والأختام والقطعية والمنطوق)
+    // اختيار كامل الصفحات حتى maxPages، وإذا زاد العدد نلتقط الصفحات الأولى (الترويسة والأطراف والوقائع)
+    // مع كامل الصفحات الأخيرة (الأسباب، منطوق الحكم، الاستئناف، تأكيد القطعية، والصيغة التنفيذية)
     const pageNumbers: number[] = [];
     if (totalPages <= maxPages) {
       for (let i = 1; i <= totalPages; i++) pageNumbers.push(i);
     } else {
-      for (let i = 1; i <= maxPages - 1; i++) pageNumbers.push(i);
-      pageNumbers.push(totalPages);
+      const headCount = Math.min(4, Math.floor(maxPages / 3));
+      const tailCount = maxPages - headCount;
+      const tailStart = Math.max(headCount + 1, totalPages - tailCount + 1);
+      for (let i = 1; i <= headCount; i++) pageNumbers.push(i);
+      for (let i = tailStart; i <= totalPages; i++) pageNumbers.push(i);
     }
 
     const images: RenderedPdfPageImage[] = [];
@@ -441,15 +467,22 @@ function extractAllMatches(text: string, regex: RegExp, maxItems = 12): string[]
 
 function extractVerbatimVerdict(text: string): string {
   const patterns = [
-    /(?:حكمت\s+الدائرة\s*(?:بما\s+يلي|بالآتي|بـ)?|لذلك\s+حكمت\s+(?:الدائرة|المحكمة)|قررت\s+الدائرة|فقد\s+قضت\s+الدائرة|منطوق\s+الحكم(?:\s+القضائي)?|الحكم\s*:\s*حكمت\s+الدائرة)[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:أفهمت\s+الدائرة|وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|عضو\s+الدائرة|القاضي|مدد\s+الاعتراض)|$)/i,
-    /(?:فلهذه\s+الأسباب[\s\S]{0,80}(?:حكمت|قضت|قررت))[:：\s]*([\s\S]{15,2400}?)(?=\n\s*(?:وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة)|$)/i,
+    /(?:(?:فلهذه\s+الأسباب|وبناء[ً]?\s+عليه|لذلك)\s*(?:فقد\s+)?(?:حكمت|قضت|قررت)\s+(?:الدائرة|المحكمة)|(?:ف)?حكمت\s+(?:الدائرة|المحكمة)\s*(?:بما\s+يلي|بالآتي|حضورياً|غيابياً|بـ)?|(?:فقد\s+|لذلك\s+)?قضت\s+(?:الدائرة|المحكمة)|قررت\s+(?:الدائرة|المحكمة)|أيدت\s+(?:الدائرة|المحكمة)\s+الحكم|منطوق\s+الحكم(?:\s+القضائي)?|نص\s+الحكم|الحكم\s*:\s*(?:حكمت|قضت|قررت|إلزام|رد|رفض|إدانة|براءة))[:：\s]*([\s\S]{15,2600}?)(?=\n\s*(?:وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|عضو\s+الدائرة|القاضي\s*:|ختم\s+المحكمة|مدد\s+الاعتراض)|$)/gi,
+    /(?:فلهذه\s+الأسباب[\s\S]{0,100}(?:حكمت|قضت|قررت))[:：\s]*([\s\S]{15,2600}?)(?=\n\s*(?:وبذلك\s+رفعت|والله\s+الموفق|رئيس\s+الدائرة|عضو\s+الدائرة)|$)/gi,
   ];
+  const candidates: string[] = [];
   for (const rx of patterns) {
-    const m = text.match(rx);
-    if (m) {
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(text)) !== null) {
       const full = (m[0] || '').trim();
-      if (full.length >= 20) return full;
+      if (full.length >= 20) {
+        candidates.push(full);
+      }
     }
+  }
+  if (candidates.length > 0) {
+    // في الصكوك متعددة الصفحات أو الاستئنافية، يرد المنطوق النهائي الفعلي في آخر موضع بالصك
+    return candidates[candidates.length - 1];
   }
   return M;
 }
@@ -775,9 +808,30 @@ function formatExtractedGregorianDate(raw: string): string {
   return cleaned.length >= 8 ? cleaned : M;
 }
 
+const UNRELATED_DATE_PREFIX_RX =
+  /(?:عقد|اتفاقية|ميلاد|الميلاد|حوالة|تحويل|فاتورة|فواتير|شيك|سند\s+لأمر|وكالة|تأسيس|سجل\s+تجاري|بداية\s+العمل|الالتحاق|تعاقد|توقيف|إيقاف|قبض|القبض|الزواج|النكاح)\s*(?:في|بتاريخ|رقم\s*\S+\s+بتاريخ)?\s*$/i;
+
+function extractDateExcludingNarrative(
+  scope: string,
+  rx: RegExp,
+  formatter: (raw: string) => string
+): string {
+  const globalRx = new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : `${rx.flags}g`);
+  let m: RegExpExecArray | null;
+  while ((m = globalRx.exec(scope)) !== null) {
+    if (!m[1]) continue;
+    const before = scope.slice(Math.max(0, m.index - 45), m.index);
+    if (UNRELATED_DATE_PREFIX_RX.test(before)) continue;
+    const formatted = formatter(m[1]);
+    if (formatted !== M) return formatted;
+  }
+  return M;
+}
+
 function extractHijriDeedDate(normText: string): string {
-  const headText = normText.slice(0, 4500);
-  const patterns: RegExp[] = [
+  const headText = normText.slice(0, 1800);
+  const tailText = normText.length > 2200 ? normText.slice(-2200) : '';
+  const explicitPatterns: RegExp[] = [
     // 1. صيغ صريحة لتاريخ الصك أو الحكم على نفس السطر
     new RegExp(
       `(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|تحرير\\s+الصك|الحكم|الوثيقة|السند)|تاريخ\\s+الصك\\s+الهجري|تاريخه)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`,
@@ -797,40 +851,45 @@ function extractHijriDeedDate(normText: string): string {
       `(${HIJRI_ANY_DATE_CORE})[ \\t]*[:：\\-]?\\s*\\n\\s*(?:تاريخ\\s+(?:الصك|صك\\s+الحكم|إصدار\\s+الصك|اصدار\\s+الصك|الحكم|الوثيقة))`,
       'i'
     ),
-    // 4. ترويسة "التاريخ" في أعلى الصك
+    // 4. ترويسة "التاريخ" في أعلى الصك أو صيغ إصدار وتحرير الحكم
     new RegExp(`(?:^|\\n|\\s)التاريخ[ \\t]*[:：\\-(]?\\s*(?:\\n\\s*)?(${HIJRI_ANY_DATE_CORE})`, 'i'),
     new RegExp(`(${HIJRI_ANY_DATE_CORE})[ \\t]*[:：\\-]?[ \\t]*التاريخ(?:\\s|$|\\n)`, 'i'),
-    // 5. صيغ تحرير وصدور الحكم داخل النص
     new RegExp(
-      `(?:صدر\\s+(?:هذا\\s+)?الحكم\\s+بتاريخ|حرر\\s+(?:في|بتاريخ)|صادر\\s+بتاريخ|بتاريخ|وتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`,
+      `(?:صدر\\s+(?:هذا\\s+)?الحكم\\s+(?:في|بتاريخ)|حرر\\s+(?:في|بتاريخ)|صادر\\s+بتاريخ|بتاريخ\\s+إصدار(?:ه)?)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`,
       'i'
     ),
-    // 6. أي تاريخ هجري رقمي أو مسمّى في ترويسة الصك (أول 4500 حرف)
-    new RegExp(`(${HIJRI_NUMERIC_DATE_CORE}\\s*هـ?)`, 'i'),
-    new RegExp(`(${HIJRI_NAMED_DATE_CORE}\\s*هـ?)`, 'i'),
   ];
 
-  for (let i = 0; i < patterns.length; i++) {
-    const scope = i >= 7 ? headText : normText;
-    const match = scope.match(patterns[i]);
-    if (match && match[1]) {
-      const formatted = formatExtractedHijriDate(match[1]);
+  for (const rx of explicitPatterns) {
+    const m = normText.match(rx);
+    if (m && m[1]) {
+      const formatted = formatExtractedHijriDate(m[1]);
       if (formatted !== M) return formatted;
     }
   }
 
-  // محاولة أخيرة في كامل النص إذا لم يظهر في الترويسة
-  const fallbackMatch = normText.match(
-    new RegExp(`(${HIJRI_NUMERIC_DATE_CORE}|${HIJRI_NAMED_DATE_CORE})`, 'i')
-  );
-  if (fallbackMatch && fallbackMatch[1]) {
-    return formatExtractedHijriDate(fallbackMatch[1]);
+  // 5. الترويسة الأولى أو التذييل الأخير (مع استبعاد تواريخ العقود والميلاد والحوالات)
+  const genericPatterns: RegExp[] = [
+    new RegExp(`(?:بتاريخ|وتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${HIJRI_ANY_DATE_CORE})`, 'i'),
+    new RegExp(`(${HIJRI_NUMERIC_DATE_CORE}\\s*هـ?)`, 'i'),
+    new RegExp(`(${HIJRI_NAMED_DATE_CORE}\\s*هـ?)`, 'i'),
+  ];
+
+  for (const scope of [headText, tailText]) {
+    if (!scope) continue;
+    for (const rx of genericPatterns) {
+      const found = extractDateExcludingNarrative(scope, rx, formatExtractedHijriDate);
+      if (found !== M) return found;
+    }
   }
+
   return M;
 }
 
 function extractGregorianDeedDate(normText: string): string {
-  const patterns: RegExp[] = [
+  const headText = normText.slice(0, 1800);
+  const tailText = normText.length > 2200 ? normText.slice(-2200) : '';
+  const explicitPatterns: RegExp[] = [
     new RegExp(
       `(?:تاريخ\\s+(?:الصك\\s+)?الميلادي|التاريخ\\s+الميلادي|الموافق|ميلادي)[ \\t]*[:：\\-(]?[ \\t]*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
       'i'
@@ -844,18 +903,21 @@ function extractGregorianDeedDate(normText: string): string {
       'i'
     ),
     new RegExp(
-      `(?:تاريخ\\s+(?:الصك|الحكم)|بتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
+      `(?:تاريخ\\s+(?:الصك|الحكم)|صدر\\s+(?:هذا\\s+)?الحكم\\s+بتاريخ)[ \\t]*[:：\\-(]?[ \\t]*(${GREGORIAN_NUMERIC_DATE_CORE}(?:\\s*م)?)`,
       'i'
     ),
-    new RegExp(`(${GREGORIAN_NUMERIC_DATE_CORE}\\s*م)`, 'i'),
   ];
 
-  for (const rx of patterns) {
-    const m = normText.match(rx);
-    if (m && m[1]) {
-      const formatted = formatExtractedGregorianDate(m[1]);
-      if (formatted !== M) return formatted;
-    }
+  for (const rx of explicitPatterns) {
+    const found = extractDateExcludingNarrative(normText, rx, formatExtractedGregorianDate);
+    if (found !== M) return found;
+  }
+
+  const tailHeadRx = new RegExp(`(${GREGORIAN_NUMERIC_DATE_CORE}\\s*م)`, 'i');
+  for (const scope of [headText, tailText]) {
+    if (!scope) continue;
+    const found = extractDateExcludingNarrative(scope, tailHeadRx, formatExtractedGregorianDate);
+    if (found !== M) return found;
   }
   return M;
 }
@@ -937,14 +999,36 @@ export function extractCoreDeedFieldsFromText(rawText: string) {
     ]
   );
 
-  const plaintiff = extractMatch(normText, [
-    /(?:اسم\s+المدعي|المدعي|المدعية|المستأنف|الشاكي)\s*[:：\/]\s*([^\n،()]{2,85})/i,
-    /(?:اسم\s+المدعي|المدعي)\s*\n\s*([^\n،()]{3,70})/i,
+  const cleanPartyName = (rawParty: string): string => {
+    if (!rawParty || rawParty === M) return M;
+    const stripped = rawParty
+      .replace(
+        /\s*(?:،|,|\||-)?\s*(?:هوية\s+وطنية|رقم\s+الهوية|سجل\s+مدني|سجل\s+تجاري|إقامة\s+رقم|الجنسية|سعودي\s+الجنسية|المقيم)[\s\S]*$/i,
+        ''
+      )
+      .replace(/\s+/g, ' ')
+      .replace(/^[:：\/\-–—\s]+|[:：\/\-–—\s]+$/g, '')
+      .trim();
+    return stripped.length >= 2 ? stripped : M;
+  };
+
+  const partyHeaderScope = normText.slice(0, 3500);
+  const extractPartyWithFallback = (patterns: RegExp[]): string => {
+    const fromHeader = cleanPartyName(extractMatch(partyHeaderScope, patterns));
+    if (fromHeader !== M) return fromHeader;
+    return cleanPartyName(extractMatch(normText, patterns));
+  };
+
+  const plaintiff = extractPartyWithFallback([
+    /(?:اسم\s+المدّ?عي|المدّ?عي\s+العام|المدّ?عي|المدّ?عية|المستأنف|الشاكي)\s*[:：\/]\s*([^\n]{2,120})/i,
+    /(?:المقامة\s+من(?:\s+قبل)?)\s*[:：\/]?\s*([^\n،]{3,110}?)(?=\s+(?:ضد|هوية|سجل|الجنسية|\n|$))/i,
+    /(?:اسم\s+المدّ?عي|المدّ?عي|المدّ?عية)\s*\n\s*([^\n]{3,110})/i,
   ]);
 
-  const defendant = extractMatch(normText, [
-    /(?:اسم\s+المدعى\s+عليه|المدعى\s+عليه|المدعى\s+عليها|المتهم|المستأنف\s+ضده)\s*[:：\/]\s*([^\n،()]{2,85})/i,
-    /(?:اسم\s+المدعى\s+عليه|المدعى\s+عليه)\s*\n\s*([^\n،()]{3,70})/i,
+  const defendant = extractPartyWithFallback([
+    /(?:اسم\s+المدّ?عى\s+عليه|المدّ?عى\s+عليه|المدّ?عى\s+عليها|المتهم|المستأنف\s+ضده)\s*[:：\/]\s*([^\n]{2,120})/i,
+    /(?:\sضد)\s*[:：\/]\s*([^\n،]{3,110}?)(?=\s+(?:هوية|سجل|الجنسية|\n|$))/i,
+    /(?:اسم\s+المدّ?عى\s+عليه|المدّ?عى\s+عليه|المدّ?عى\s+عليها)\s*\n\s*([^\n]{3,110})/i,
   ]);
 
   const defendantId = extractMatch(normText, [
@@ -1041,23 +1125,38 @@ function extractAppealReasonsAndEffect(text: string): string {
 }
 
 function extractFinalityAndEnforcementStatus(text: string): string {
+  const safeText = text
+    .replace(/غير\s+(?:نهائي|قطعي|واجب\s+النفاذ|واجب\s+التنفيذ|مكتسب\s+(?:لل)?قطعية)/gu, '')
+    .replace(/لم\s+يكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)/gu, '');
+
   const markers: string[] = [];
-  if (/الصيغة\s+التنفيذية|تذييل\s+الصك\s+بالصيغة\s+التنفيذية|سند\s+تنفيذي|واجب\s+التنفيذ/i.test(text)) {
-    markers.push('ذُكر في النص ما يفيد شمول الحكم بالصيغة التنفيذية أو كونه واجب التنفيذ');
+  if (
+    /الصيغة\s+التنفيذية|تذييل\s+الصك\s+بالصيغة\s+التنفيذية|مذيل\s+بالصيغة\s+التنفيذية|ذ[ُ]?ي[ّ]?ل\s+بالصيغة\s+التنفيذية|ي[ُ]?طلب\s+من\s+كافة\s+الوزارات\s+والأجهزة\s+الحكومية|استعمال\s+القوة\s+الجبرية|سند\s+تنفيذي|واجب\s+(?:التنفيذ|النفاذ)|صالح\s+للتنفيذ/u.test(
+      safeText
+    )
+  ) {
+    markers.push('الصك مذيّل بالصيغة التنفيذية أو واجب التنفيذ/النفاذ وفق ما ورد في النص');
   }
-  if (/اكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|حكم\s+نهائي|قطعي\s+بمضي\s+المدة|نهائي\s+واجب\s+النفاذ/i.test(text)) {
-    markers.push('ورد في الصك اكتساب الحكم الصفة النهائية / القطعية');
+  if (
+    /اكتسب(?:ت)?\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|مكتسب(?:ة)?\s+(?:لل)?قطعية|اكتساب(?:ه)?\s+(?:الصفة\s+)?(?:النهائية|القطعية)|أصبح\s+(?:الحكم\s+)?(?:نهائياً|نهائيا|قطعياً|قطعيا)|صار\s+(?:الحكم\s+)?(?:نهائياً|قطعياً)|بات\s+(?:الحكم\s+)?(?:نهائياً|قطعياً)|حاز\s+(?:قوة\s+الأمر\s+المقضي|الحجية)|حكم\s+(?:نهائي|قطعي)|قطعي\s+بمضي\s+المدة|بمضي\s+(?:المدة|مدة\s+الاعتراض)|بفوات\s+(?:مدة|ميعاد)\s+الاعتراض/u.test(
+      safeText
+    )
+  ) {
+    markers.push('الحكم مكتسب للصفة النهائية / القطعية وفق ما ورد صراحة في الصك');
   }
-  if (/محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف/i.test(text)) {
-    markers.push('صادر من / مؤيَّد من محكمة الاستئناف');
+  if (/محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف|تأييد\s+الحكم|مؤيد\s+من\s+(?:محكمة\s+)?الاستئناف|بتأييد\s+(?:محكمة\s+)?الاستئناف/u.test(safeText)) {
+    markers.push('صادر من أو مؤيَّد من محكمة الاستئناف');
   }
-  if (/المحكمة\s+العليا/i.test(text)) {
-    markers.push('وردت إشارة للمحكمة العليا');
+  if (/المحكمة\s+العليا/u.test(safeText)) {
+    markers.push('وردت إشارة للمحكمة العليا / النقض');
   }
-  if (/نفاذ\s+معجل|النفاذ\s+المعجل/i.test(text)) {
+  if (/نفاذ\s+معجل|النفاذ\s+المعجل/u.test(safeText)) {
     markers.push('مشمول بالنفاذ المعجل');
   }
-  if (/يقبل\s+الاعتراض|حق\s+الاعتراض|خلال\s+(?:ثلاثين|30|عشرة|10)\s+يوماً/i.test(text)) {
+  if (
+    markers.length === 0 &&
+    /يقبل\s+الاعتراض|حق\s+الاعتراض|خلال\s+(?:ثلاثين|30|عشرة|10)\s+يوماً/u.test(safeText)
+  ) {
     markers.push('أُشير في النص إلى مهلة الاعتراض النظامية (يُلزم التحقق من انقضائها من تاريخ الاستلام)');
   }
   return markers.length > 0 ? markers.join(' • ') : M;
@@ -1206,12 +1305,16 @@ export function supplementDeedResultWithLocalText(
     anyPatched = true;
   }
 
+  let verdictWasPatched = false;
+  let finalityWasPatched = false;
+
   let verdict = deedResult.منطوق_الحكم_حرفيا;
   if (isMissingVal(verdict)) {
     const localVerdict = extractVerbatimVerdict(extracted.normalizedText);
     if (!isMissingVal(localVerdict)) {
       verdict = localVerdict;
       anyPatched = true;
+      verdictWasPatched = true;
     }
   }
 
@@ -1234,11 +1337,43 @@ export function supplementDeedResultWithLocalText(
   }
 
   let enforcementStatus = deedResult.حالة_الصيغة_التنفيذية;
-  if (isMissingVal(enforcementStatus)) {
-    const localEnf = extractFinalityAndEnforcementStatus(extracted.normText);
-    if (!isMissingVal(localEnf)) {
-      enforcementStatus = localEnf;
+  let isFinalField = deedResult.هل_الحكم_نهائي;
+  let finalityDescField = deedResult.الصفة_النهائية;
+  const localEnf = extractFinalityAndEnforcementStatus(extracted.normText);
+  const localProvesFinality =
+    !isMissingVal(localEnf) &&
+    /القطعية|النهائية|الصيغة\s+التنفيذية|واجب\s+(?:التنفيذ|النفاذ)|مؤيَّد\s+من\s+محكمة\s+الاستئناف/u.test(
+      localEnf
+    );
+
+  if (isMissingVal(enforcementStatus) && !isMissingVal(localEnf)) {
+    enforcementStatus = localEnf;
+    anyPatched = true;
+    finalityWasPatched = true;
+  } else if (
+    localProvesFinality &&
+    !/القطعية|النهائية|الصيغة\s+التنفيذية|واجب\s+(?:التنفيذ|النفاذ)/u.test(String(enforcementStatus || ''))
+  ) {
+    enforcementStatus = localEnf;
+    anyPatched = true;
+    finalityWasPatched = true;
+  }
+
+  if (localProvesFinality) {
+    if (isMissingVal(isFinalField) || /^(?:لا|غير\s+نهائي|غير\s+قطعي|ابتدائي)/u.test(String(isFinalField || '').trim())) {
+      isFinalField = localEnf.includes('الصيغة التنفيذية')
+        ? 'نعم — حكم نهائي واجب التنفيذ (مذيّل بالصيغة التنفيذية)'
+        : 'نعم — حكم نهائي مكتسب القطعية بموجب الصك';
       anyPatched = true;
+      finalityWasPatched = true;
+    }
+    if (
+      isMissingVal(finalityDescField) ||
+      !/القطعية|النهائية|التنفيذية/u.test(String(finalityDescField || ''))
+    ) {
+      finalityDescField = localEnf;
+      anyPatched = true;
+      finalityWasPatched = true;
     }
   }
 
@@ -1278,10 +1413,17 @@ export function supplementDeedResultWithLocalText(
     ملخص_الحكم_الابتدائي: firstInstance || M,
     اسباب_الاستئناف_واثره: appealEffect || M,
     حالة_الصيغة_التنفيذية: enforcementStatus || M,
+    هل_الحكم_نهائي: isFinalField || deedResult.هل_الحكم_نهائي,
+    الصفة_النهائية: finalityDescField || deedResult.الصفة_النهائية,
     نقاط_الغموض_والتباين: ambiguityPoints,
+    // إزالة فحص المدد القديم عند تصحيح التاريخ أو المنطوق أو القطعية ليُعاد حسابه بدقة
+    فحص_مدد_الاعتراض:
+      dateWasPatched || verdictWasPatched || finalityWasPatched
+        ? undefined
+        : deedResult.فحص_مدد_الاعتراض,
   };
 
-  if (dateWasPatched) {
+  if (dateWasPatched || verdictWasPatched || finalityWasPatched) {
     return normalizeHighAccuracyDeedResult(mergedPayload, { userPartyRole });
   }
   return mergedPayload;
@@ -1331,6 +1473,12 @@ export function analyzeDeedTextToStructuredResult(
     10
   );
 
+  // تمرير الترويسة الأولى + التذييل الأخير بالكامل لفحص القطعية والصيغة التنفيذية على الصفحات الأخيرة
+  const headTailForFinality =
+    core.normText.length > 8500
+      ? `${core.normText.slice(0, 2500)}\n${core.normText.slice(-6000)}`
+      : core.normText;
+
   const deadlineEval = evaluateSaudiAppealDeadline({
     hijriDate: hijriDate !== M ? hijriDate : undefined,
     gregorianDate: gregorianDate !== M ? gregorianDate : undefined,
@@ -1338,7 +1486,7 @@ export function analyzeDeedTextToStructuredResult(
     circuitType: caseType !== M ? caseType : undefined,
     courtName: courtName !== M ? courtName : undefined,
     verdictText: verbatimVerdict !== M ? verbatimVerdict : undefined,
-    finalityText: `${finalityAndEnforcementStatus !== M ? finalityAndEnforcementStatus : ''} ${core.normText.slice(0, 4000)}`,
+    finalityText: `${finalityAndEnforcementStatus !== M ? finalityAndEnforcementStatus : ''} ${headTailForFinality}`,
   });
 
   const isFinal =
