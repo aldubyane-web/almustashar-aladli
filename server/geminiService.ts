@@ -257,6 +257,10 @@ const DEED_RESPONSE_SCHEMA = {
     },
     الوقائع: { type: Type.STRING },
     التهمة_والمادة_النظامية: { type: Type.STRING },
+    ملخص_الحكم_الابتدائي: { type: Type.STRING },
+    اسباب_الاستئناف_واثره: { type: Type.STRING },
+    حالة_الصيغة_التنفيذية: { type: Type.STRING },
+    نقاط_الغموض_والتباين: { type: Type.ARRAY, items: { type: Type.STRING } },
     التكييف_الشرعي_والنظامي: {
       type: Type.OBJECT,
       properties: {

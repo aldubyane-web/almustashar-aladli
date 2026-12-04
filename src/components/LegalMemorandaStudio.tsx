@@ -28,6 +28,8 @@ import {
   UserPartyRole,
 } from '../types/legal';
 import {
+  buildMemoContextFromDeedJson,
+  evaluateProcedureAndStatuteSuitability,
   generateZeroHallucinationFallbackMemo,
   getDefaultClientRoleForParty,
   getRecommendedMemoType,
@@ -36,6 +38,7 @@ import {
   MEMO_MANDATORY_DISCLAIMER,
   MEMO_MISSING_PLACEHOLDER,
 } from '../utils/legalMemoTemplates';
+import { analyzeDeedTextToStructuredResult } from '../utils/clientDeedAnalyzer';
 import { SEVEN_RECONSIDERATION_GROUNDS } from '../utils/saudiDeadlineChecker';
 import { exportJudicialTextToWord, printJudicialDocument } from '../utils/wordExport';
 import { draftLegalMemorandumClient } from '../utils/geminiClientService';
@@ -141,23 +144,31 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
   const effectiveContext: LegalMemoContext | null = useMemo(() => {
     if (context) return { ...context, userPartyRole: partyRole };
     if (manualSourceText.trim()) {
-      return {
-        sourceLabel: 'نص مستند مُدخل يدوياً',
+      const trimmed = manualSourceText.trim();
+      const parsedManual = analyzeDeedTextToStructuredResult(trimmed, {
         userPartyRole: partyRole,
-        verbatimFacts: manualSourceText.trim(),
-        rawTextExcerpt: manualSourceText.trim(),
+      });
+      const built = buildMemoContextFromDeedJson(parsedManual, partyRole);
+      return {
+        ...built,
+        sourceLabel: 'نص مستند مُدخل يدوياً',
+        rawTextExcerpt: trimmed,
+        verbatimFacts: built.verbatimFacts || trimmed,
         isJudgmentDeed:
-          manualSourceText.includes('صك حكم') ||
-          manualSourceText.includes('حكمت الدائرة') ||
-          manualSourceText.includes('منطوق'),
-        isFinalOrDeadlineExceeded:
-          manualSourceText.includes('اكتسب القطعية') ||
-          manualSourceText.includes('حكم نهائي') ||
-          manualSourceText.includes('قطعي'),
+          trimmed.includes('صك') ||
+          trimmed.includes('حكمت الدائرة') ||
+          trimmed.includes('حكم') ||
+          trimmed.includes('منطوق') ||
+          trimmed.includes('الاستئناف'),
       };
     }
     return null;
   }, [context, manualSourceText, partyRole]);
+
+  const liveSuitability = useMemo(
+    () => (effectiveContext ? evaluateProcedureAndStatuteSuitability(selectedType, effectiveContext) : null),
+    [effectiveContext, selectedType]
+  );
 
   const handleSelectMemoType = (typeId: LegalMemoCategoryId) => {
     setSelectedType(typeId);
@@ -619,6 +630,43 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
           </div>
         )}
 
+        {/* Live Procedure & Statute Suitability Check before drafting */}
+        {liveSuitability && liveSuitability.level !== 'compatible' && (
+          <div
+            className={`p-3.5 rounded-xl border text-xs space-y-2 ${
+              liveSuitability.level === 'mismatch'
+                ? 'bg-rose-950/35 border-rose-600/60 text-rose-100'
+                : 'bg-amber-950/35 border-amber-600/50 text-amber-100'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    liveSuitability.level === 'mismatch' ? 'text-rose-400' : 'text-amber-400'
+                  }`}
+                />
+                <div className="space-y-1">
+                  <div className="font-extrabold">{liveSuitability.title}</div>
+                  <p className="leading-relaxed text-[11px] opacity-95">{liveSuitability.summary}</p>
+                </div>
+              </div>
+              {liveSuitability.suggestedAlternativeMemo &&
+                liveSuitability.suggestedAlternativeMemo !== selectedType && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMemoType(liveSuitability.suggestedAlternativeMemo!)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/50 text-amber-200 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    التبديل إلى:{' '}
+                    {LEGAL_MEMO_OPTIONS.find((o) => o.id === liveSuitability.suggestedAlternativeMemo)
+                      ?.shortTitle || 'البديل الملائم'}
+                  </button>
+                )}
+            </div>
+          </div>
+        )}
+
         {/* Generate CTA */}
         <div className="flex items-center justify-between flex-wrap gap-3 pt-1">
           <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
@@ -655,9 +703,111 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
         </div>
       )}
 
-      {/* Output Area: Deadline Alert + Independent Advisory Box + Editable Memorandum Sheet */}
+      {/* Output Area: Suitability Check + Ambiguities + Deadline Alert + Advisory + Editable Sheet */}
       {draftResult && (
         <div className="space-y-4">
+          {/* 0. Procedure & Statute Suitability Check */}
+          {draftResult.procedureSuitabilityAlert && (
+            <div
+              className={`p-4 rounded-xl border text-xs space-y-2.5 shadow-md ${
+                draftResult.procedureSuitabilityAlert.level === 'mismatch'
+                  ? 'bg-rose-950/40 border-rose-600/60 text-rose-100'
+                  : draftResult.procedureSuitabilityAlert.level === 'review_needed'
+                  ? 'bg-amber-950/35 border-amber-600/50 text-amber-100'
+                  : 'bg-emerald-950/30 border-emerald-700/50 text-emerald-100'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="flex items-start gap-2.5">
+                  {draftResult.procedureSuitabilityAlert.level === 'compatible' ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <ShieldAlert
+                      className={`w-4 h-4 shrink-0 mt-0.5 ${
+                        draftResult.procedureSuitabilityAlert.level === 'mismatch'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                      }`}
+                    />
+                  )}
+                  <div className="space-y-1">
+                    <div className="font-extrabold">
+                      {draftResult.procedureSuitabilityAlert.title}
+                    </div>
+                    <p className="leading-relaxed opacity-95">
+                      {draftResult.procedureSuitabilityAlert.summary}
+                    </p>
+                  </div>
+                </div>
+                {draftResult.procedureSuitabilityAlert.suggestedAlternativeMemo &&
+                  draftResult.procedureSuitabilityAlert.suggestedAlternativeMemo !==
+                    draftResult.memoTypeId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleGenerate(
+                          draftResult.procedureSuitabilityAlert!.suggestedAlternativeMemo!
+                        )
+                      }
+                      disabled={isGenerating}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/60 text-amber-200 text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      صياغة البديل الملائم:{' '}
+                      {LEGAL_MEMO_OPTIONS.find(
+                        (o) =>
+                          o.id === draftResult.procedureSuitabilityAlert?.suggestedAlternativeMemo
+                      )?.shortTitle || 'البديل النظامي'}
+                    </button>
+                  )}
+              </div>
+              {draftResult.procedureSuitabilityAlert.recommendedStatutes?.length > 0 && (
+                <div className="pt-1 border-t border-white/10 text-[11px] opacity-90">
+                  <span className="font-bold">الأنظمة والمواد الملائمة لطبيعة الصك: </span>
+                  <span>
+                    {draftResult.procedureSuitabilityAlert.recommendedStatutes.join(' • ')}
+                  </span>
+                </div>
+              )}
+              <div className="text-[11px] opacity-90">
+                <span className="font-bold">التوجيه الإجرائي: </span>
+                <span>{draftResult.procedureSuitabilityAlert.suggestedActionText}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 0.5. Detected Ambiguities & Calculation Points from Deed */}
+          {draftResult.detectedAmbiguities && draftResult.detectedAmbiguities.length > 0 && (
+            <div className="p-4 rounded-xl bg-slate-900 border border-amber-700/40 text-xs space-y-2.5 shadow-md">
+              <div className="font-extrabold text-amber-300 flex items-center gap-2">
+                <Scale className="w-4 h-4 shrink-0" />
+                <span>
+                  نقاط الإيضاح والحساب المستخرجة من نص الصك وما يلزم التحقق منه في ملف القضية (
+                  {draftResult.detectedAmbiguities.length}):
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {draftResult.detectedAmbiguities.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1"
+                  >
+                    <div className="font-bold text-emerald-300">
+                      {idx + 1}. {item.topic}
+                    </div>
+                    <p className="text-[11px] text-slate-200 leading-relaxed">
+                      <span className="text-slate-400 font-semibold">من نص الصك: </span>
+                      {item.detailsFromDeed}
+                    </p>
+                    <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                      <span className="text-amber-400 font-semibold">يلزم التحقق من: </span>
+                      {item.verificationNeeded}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* 1. Explicit Deadline Alert (for Appeal or Reconsideration) */}
           {draftResult.deadlineAlert && (
             <div className="p-4 rounded-xl bg-amber-950/35 border border-amber-600/50 text-xs text-amber-100 flex items-start gap-2.5 shadow-md">

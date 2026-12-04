@@ -21,7 +21,10 @@ import {
 } from './saudiDeadlineChecker';
 import {
   buildStandardPostDeadlineAlternatives,
+  detectDeedNature,
+  evaluateProcedureAndStatuteSuitability,
   extractMissingFieldsChecklist,
+  extractStructuredAmbiguitiesForMemo,
   generateZeroHallucinationFallbackMemo,
   LEGAL_MEMO_OPTIONS,
   MEMO_MANDATORY_DISCLAIMER,
@@ -576,6 +579,9 @@ export async function draftLegalMemorandumClient(params: {
         : meta.defaultRole;
   const effectiveRole = (params.clientRole && params.clientRole.trim()) || defaultRoleForParty;
   const today = getTodaySaudiDates();
+  const nature = detectDeedNature(params.context);
+  const suitability = evaluateProcedureAndStatuteSuitability(resolvedType, params.context);
+  const detectedAmbiguities = extractStructuredAmbiguitiesForMemo(params.context, params.userNotes);
 
   const partyPerspectiveInstruction =
     resolvedPartyRole === 'plaintiff'
@@ -587,14 +593,31 @@ export async function draftLegalMemorandumClient(params: {
   const prompt = `
 أنت مستشار قضائي وصائغ مذكرات ولوائح عدلية سعودية محترف باللغة العربية الفصحى الرصينة.
 تاريخ اليوم: ${today.gregorianISO} (الموافق هجرياً: ${today.hijriFormatted}).
-نوع المذكرة المطلوب: «${meta.title}» (${meta.subtitle} — ${meta.statutoryContext}).
+نوع المذكرة المطلوب: «${meta.title}» (${meta.subtitle}).
+طبيعة الصك أو المستند المرصودة: «${nature.natureLabel}».
+السند النظامي الملائم لطبيعة هذا المستند: ${suitability.recommendedStatutes.join(' ؛ ')}.
 ${partyPerspectiveInstruction}
 
-ضوابط إلزامية صارمة:
-1. يُمنع منعاً باتاً اختلاق أي وقائع أو تواريخ أو مبالغ أو أسماء أو أرقام صكوك أو مواد نظامية غير متحققة.
-2. أي معلومة غير مذكورة في المعطيات المرفقة يجب كتابتها حرفياً: ${MEMO_MISSING_PLACEHOLDER}
-3. نظّم المذكرة بعناوين قضائية سعودية واضحة (البسملة، الترويسة، بيانات الدعوى، أولاً، ثانياً، ثالثاً، رابعاً الطلبات الختامية).
-4. اختم نص المذكرة (draftText) بإخلاء المسؤولية الإلزامي: "${MEMO_MANDATORY_DISCLAIMER}"
+نتيجة فحص ملاءمة الإجراء والنظام لطبيعة الصك (ملزمة):
+- مستوى الملاءمة: ${suitability.level}
+- العنوان: ${suitability.title}
+- التوضيح النظامي: ${suitability.summary}
+- الإجراء الموصى به: ${suitability.suggestedActionText}
+
+مواضع الغموض أو الإيضاح أو الحساب المستخرجة من نص الصك نفسه:
+${
+  detectedAmbiguities.length > 0
+    ? JSON.stringify(detectedAmbiguities, null, 2)
+    : 'لم تُرصد تلقائياً نقاط غموض محددة؛ استخرج أي نقاط تحتاج إلى إيضاح أو حساب من واقع نص الصك فقط إن وُجدت، وحدّد بدقة ما يلزم التحقق منه في ملف القضية.'
+}
+
+ضوابط إلزامية صارمة (تُطبق على أي صك أو مستند بشكل عام وشامل):
+1. القراءة الشاملة للمستند: وظّف في الصياغة جميع العناصر الجوهرية المتاحة في الصك (الأطراف، الوقائع، التهم/المطالبات، ملخص الحكم الابتدائي، أسباب الاستئناف وأثره على الحكم الابتدائي، منطوق الحكم حرفياً، العقوبات أو المبالغ، وحالة النهائية أو الصيغة التنفيذية إن وُجدت) ولا تقتصر على المنطوق وحده.
+2. معالجة مواضع الغموض والتباين بذكاء نظامي: عند صياغة «طلب تصحيح أو تفسير حكم» أو أي مذكرة أخرى، صُغ بوضوح داخل المسودة النقاط الفعلية التي تستدعي الإيضاح أو الحساب والمستخرجة من نص الصك نفسه (مثل احتساب مدد السجن والإيقاف، العقوبات الأصلية والتبعية كبداية المنع من السفر، أثر الاستئناف على بنود الحكم الابتدائي، أو التدقيق الحسابي للمبالغ)، وأشر بدقة إلى البيانات الناقصة التي تتطلب التحقق من ملف القضية أو ملاحظات المستخدم بدلاً من ترك لب المذكرة مجرد عبارة جوفاء «غير مذكور في المستند».
+3. ملاءمة الإجراء والنظام: التزم تماماً بالنظام السعودي الموافق لطبيعة الصك (في الصكوك الجزائية استند إلى نظام الإجراءات الجزائية والمادة 218 عند الإحالة التكميلية لنظام المرافعات الشرعية، وفي التجارية إلى نظام المحاكم التجارية...). وإذا كان مستوى الملاءمة (mismatch أو review_needed)، أدرج في مقدمة المسودة تنبيهاً نظامياً واضحاً بضرورة مراجعة ملاءمة الإجراء والنظام لطبيعة الحكم قبل التقديم.
+4. الدقة والانضباط التام: يُمنع منعاً باتاً اختلاق أي وقائع أو تواريخ أو مبالغ أو أسماء أو أرقام صكوك أو مواد نظامية غير متحققة. أي بيان إداري ناقص (مثل رقم الصك أو تاريخ الاستلام أو التوقيع) يُكتب له فراغ استكمال واضح مثل ${MEMO_MISSING_PLACEHOLDER} مع بيان كيفية التحقق منه.
+5. نظّم المذكرة بعناوين قضائية سعودية واضحة (البسملة، الترويسة، بيانات الدعوى، أولاً، ثانياً، ثالثاً، رابعاً الطلبات الختامية).
+6. اختم نص المذكرة (draftText) بإخلاء المسؤولية الإلزامي: "${MEMO_MANDATORY_DISCLAIMER}"
 
 بيانات القضية المستخلصة:
 ${params.context ? JSON.stringify(params.context, null, 2) : `لم يُرفق ملف مُحلل مسبقاً — ضع ${MEMO_MISSING_PLACEHOLDER} لكل بيان ناقص.`}
@@ -612,13 +635,20 @@ ${params.context ? JSON.stringify(params.context, null, 2) : `لم يُرفق م
   "deadlineAlert": "تنبيه صريح بخصوص المدة النظامية أو سلسلة فارغة",
   "reconsiderationReasonFound": true أو false أو null,
   "reconsiderationGroundCited": "بيان سبب الالتماس أو النص على عدم ظهوره",
+  "detectedAmbiguities": [
+    {
+      "topic": "عنوان موضع الإيضاح أو الحساب",
+      "detailsFromDeed": "ما ورد في نص الصك نفسه بدقة",
+      "verificationNeeded": "البيان المحدد المطلوب التحقق منه في ملف القضية أو ملاحظات المستخدم"
+    }
+  ],
   "independentAdvisoryNotes": {
     "show": true أو false,
     "title": "عنوان الملاحظات الاستشارية المستقلة",
     "summary": "ملخص الملاحظات الاستشارية والبدائل النظامية",
     "alternatives": [{ "title": "المسار البديل", "statutoryBasis": "السند النظامي", "guidance": "توجيه عملي" }]
   },
-  "missingFieldsDetected": ["البيانات الناقصة للاستكمال من ملف القضية"]
+  "missingFieldsDetected": ["البيانات الناقصة المحددة التي يلزم التحقق منها من ملف القضية"]
 }`;
 
   const serverRes = await postGeminiApi<{ parsed: Record<string, any> | null }>(
@@ -659,9 +689,22 @@ ${params.context ? JSON.stringify(params.context, null, 2) : `لم يُرفق م
         summary:
           parsed?.independentAdvisoryNotes?.summary ||
           'لم يظهر في نص المستند سبب حاسم ومتحقق بمفرده لالتماس إعادة النظر، لذا يُوصى بالتحقق من توافر مستند مؤيد وتاريخ العلم بالسبب، مع دراسة البدائل النظامية المستقلة الآتية:',
-        alternatives: buildStandardPostDeadlineAlternatives(),
+        alternatives: buildStandardPostDeadlineAlternatives(nature.isCriminal),
       };
     }
+
+    const aiAmbiguities = Array.isArray(parsed?.detectedAmbiguities)
+      ? parsed.detectedAmbiguities
+          .filter((a: any) => a && typeof a === 'object' && String(a.topic || '').trim())
+          .map((a: any) => ({
+            topic: String(a.topic).trim(),
+            detailsFromDeed: String(a.detailsFromDeed || '').trim(),
+            verificationNeeded: String(a.verificationNeeded || '').trim(),
+          }))
+      : [];
+
+    const mergedAmbiguities =
+      aiAmbiguities.length > 0 ? aiAmbiguities : detectedAmbiguities;
 
     const missingFieldsDetected =
       Array.isArray(parsed?.missingFieldsDetected) && parsed.missingFieldsDetected.length > 0
@@ -673,6 +716,8 @@ ${params.context ? JSON.stringify(params.context, null, 2) : `لم يُرفق م
       memoTitle: parsed?.memoTitle || meta.title,
       draftText,
       deadlineAlert: parsed?.deadlineAlert || undefined,
+      procedureSuitabilityAlert: suitability,
+      detectedAmbiguities: mergedAmbiguities,
       reconsiderationReasonFound:
         resolvedType === 'reconsideration_petition'
           ? typeof parsed?.reconsiderationReasonFound === 'boolean'

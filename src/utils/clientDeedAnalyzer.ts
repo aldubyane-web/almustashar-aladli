@@ -941,6 +941,170 @@ export function extractCoreDeedFieldsFromText(rawText: string) {
   };
 }
 
+function extractClaimsOrChargesSummary(text: string): string {
+  const patterns = [
+    /(?:دعوى\s+المدعي\s+العام|لائحة\s+الدعوى\s+العامة|تتلخص\s+لائحة\s+الاتهام|التهمة\s+الموجهة|اتهمت\s+النيابة|ادعى\s+المدعي|تقدم\s+المدعي\s+بدعوى|يطلب\s+المدعي|طلبات\s+المدعي)[:：\s]*([\s\S]{20,700}?)(?=\n\s*(?:وبسؤال|وبعرض|فأجاب|الأسباب|حكمت\s+الدائرة|منطوق|$))/i,
+    /(?:المطالبة\s+بـ?|يطالب\s+بـ?|اتهم\s+بـ?|أسندت\s+إليه\s+تهمة)([^\n]{15,350})/i,
+  ];
+  for (const rx of patterns) {
+    const m = text.match(rx);
+    if (m && (m[1] || m[0])) {
+      const cleaned = cleanSnippet(m[1] || m[0]);
+      if (cleaned !== M && cleaned.length >= 15) return cleaned;
+    }
+  }
+  return M;
+}
+
+function extractFirstInstanceSummary(text: string): string {
+  const patterns = [
+    /(?:الحكم\s+الابتدائي|صك\s+الحكم\s+الابتدائي|حكم\s+الدائرة\s+الابتدائية|أصدرت\s+الدائرة[\s\S]{0,60}حكمها\s+الابتدائي|انتهت\s+الدائرة\s+في\s+حكمها\s+المعترض\s+عليه|قضى\s+الحكم\s+المعترض\s+عليه|بموجب\s+الصك\s+الابتدائي)[:：\s]*([\s\S]{15,600}?)(?=\n\s*(?:فلم\s+يرتض|فتقدم|واعترض|أسباب\s+الاستئناف|ولما\s+أحيلت|حكمت\s+دائرة\s+الاستئناف|$))/i,
+    /(?:الصك\s+رقم\s+[0-9٠-٩\/\-]{4,25}[\s\S]{0,60}(?:القاضي\s+بـ?|المتضمن)[^\n]{15,350})/i,
+  ];
+  for (const rx of patterns) {
+    const m = text.match(rx);
+    if (m && (m[1] || m[0])) {
+      const cleaned = cleanSnippet(m[0]);
+      if (cleaned !== M && cleaned.length >= 15) return cleaned;
+    }
+  }
+  return M;
+}
+
+function extractAppealReasonsAndEffect(text: string): string {
+  const parts: string[] = [];
+  const reasonsMatch = text.match(
+    /(?:أسباب\s+(?:الاستئناف|الاعتراض)|وجاءت\s+لائحة\s+الاعتراض|تلخصت\s+لائحة\s+الاعتراض|اعترض\s+(?:المدعي|المدعى\s+عليه|المدعي\s+العام|المتهم|المستأنف)\s+(?:على\s+الحكم)?\s*(?:بما\s+ملخصه|على\s+أساس|لأسباب\s+حاصلها)?)[:：\s]*([\s\S]{15,500}?)(?=\n\s*(?:وبدراسة|وحيث\s+إن\s+دائرة\s+الاستئناف|لذلك\s+حكمت|حكمت\s+الدائرة|$))/i
+  );
+  if (reasonsMatch && reasonsMatch[1]) {
+    const c = cleanSnippet(reasonsMatch[1]);
+    if (c !== M) parts.push(`أسباب الاعتراض الواردة: ${c}`);
+  }
+
+  const effectIndicators: Array<{ rx: RegExp; label: string }> = [
+    {
+      rx: /تأييد\s+الحكم|تأييد\s+ما\s+انتهت\s+إليه|قبول\s+الاستئناف\s+شكلاً\s+ورفضه\s+موضوعاً|رفض\s+الاعتراض\s+وتأييد/i,
+      label: 'أثر الاستئناف: تأييد الحكم الابتدائي كما ورد في منطوق دائرة الاستئناف.',
+    },
+    {
+      rx: /تعديل\s+(?:الحكم|العقوبة|المنطوق)|تخفيف\s+(?:العقوبة|الحكم|السجن)|تشديد\s+(?:العقوبة|الحكم|السجن)|الاكتفاء\s+بمدة\s+التوقيف|الاكتفاء\s+بالسجن/i,
+      label: 'أثر الاستئناف: تعديل في الحكم الابتدائي (تخفيف/تشديد/تعديل جزئي في البنود أو العقوبات).',
+    },
+    {
+      rx: /إلغاء\s+الحكم|نقض\s+الحكم|فسخ\s+الحكم|إعادة\s+القضية\s+للدائرة\s+الابتدائية/i,
+      label: 'أثر الاستئناف: إلغاء/نقض الحكم الابتدائي أو إعادة النظر فيه.',
+    },
+  ];
+  for (const ind of effectIndicators) {
+    if (ind.rx.test(text)) {
+      parts.push(ind.label);
+      break;
+    }
+  }
+
+  return parts.length > 0 ? parts.join(' — ') : M;
+}
+
+function extractFinalityAndEnforcementStatus(text: string): string {
+  const markers: string[] = [];
+  if (/الصيغة\s+التنفيذية|تذييل\s+الصك\s+بالصيغة\s+التنفيذية|سند\s+تنفيذي|واجب\s+التنفيذ/i.test(text)) {
+    markers.push('ذُكر في النص ما يفيد شمول الحكم بالصيغة التنفيذية أو كونه واجب التنفيذ');
+  }
+  if (/اكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|حكم\s+نهائي|قطعي\s+بمضي\s+المدة|نهائي\s+واجب\s+النفاذ/i.test(text)) {
+    markers.push('ورد في الصك اكتساب الحكم الصفة النهائية / القطعية');
+  }
+  if (/محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف/i.test(text)) {
+    markers.push('صادر من / مؤيَّد من محكمة الاستئناف');
+  }
+  if (/المحكمة\s+العليا/i.test(text)) {
+    markers.push('وردت إشارة للمحكمة العليا');
+  }
+  if (/نفاذ\s+معجل|النفاذ\s+المعجل/i.test(text)) {
+    markers.push('مشمول بالنفاذ المعجل');
+  }
+  if (/يقبل\s+الاعتراض|حق\s+الاعتراض|خلال\s+(?:ثلاثين|30|عشرة|10)\s+يوماً/i.test(text)) {
+    markers.push('أُشير في النص إلى مهلة الاعتراض النظامية (يُلزم التحقق من انقضائها من تاريخ الاستلام)');
+  }
+  return markers.length > 0 ? markers.join(' • ') : M;
+}
+
+function detectGenericDeedAmbiguityPoints(params: {
+  normText: string;
+  verdict: string;
+  penalties: { السجن: string; الغرامة: string; المنع_من_السفر: string; المصادرة: string; اشياء_اخرى: string };
+  firstInstanceSummary: string;
+  appealEffect: string;
+  receiptDate: string;
+  hijriDate: string;
+  isCriminal: boolean;
+}): string[] {
+  const { normText, verdict, penalties, firstInstanceSummary, appealEffect, receiptDate, hijriDate, isCriminal } = params;
+  const points: string[] = [];
+
+  const hasPrison = penalties.السجن !== M || /السجن|الحبس|مدة\s+سجن/i.test(verdict);
+  const hasTravelBan = penalties.المنع_من_السفر !== M || /منع(?:ه|ها)?\s+من\s+السفر/i.test(verdict);
+  const hasFine = penalties.الغرامة !== M || /غرامة/i.test(verdict);
+  const hasConfiscation = penalties.المصادرة !== M || /مصادرة|إتلاف/i.test(verdict);
+  const hasPriorDetentionMention = /التوقيف|الموقوف|مدة\s+إيقافه|مدة\s+توقيفه|تحتسب\s+مدة/i.test(normText);
+
+  if (hasPrison) {
+    if (!hasPriorDetentionMention) {
+      points.push(
+        'احتساب مدة السجن والتوقيف السابق: لم يرد في الجزء المقروء بيان صريح لتاريخ بدء احتساب مدة السجن أو خصم مدة التوقيف السابقة على ذمة القضية، مما يستدعي التحقق من ملف التوقيف وتوضيح بداية الاحتساب.'
+      );
+    } else {
+      points.push(
+        'تدقيق احتساب مدة السجن والتوقيف: ورد ذكر للسجن والتوقيف في الصك؛ يلزم التحقق الحسابي من تاريخ بدء التوقيف الفعلي وتطابق المدة المحسوبة مع منطوق الحكم.'
+      );
+    }
+  }
+
+  if (hasTravelBan) {
+    const specifiesStart = /بعد\s+(?:انتهاء|انقضاء|خروجه\s+من)\s+(?:السجن|المحكومية)|من\s+تاريخ\s+انتهاء/i.test(verdict);
+    if (!specifiesStart && hasPrison) {
+      points.push(
+        'بداية سريان العقوبة التبعية (المنع من السفر): تضمّن الحكم عقوبة سجن ومنعاً من السفر دون توضيح قاطع في المنطوق لتاريخ بدء سريان المنع من السفر (هل يبدأ بعد انقضاء السجن أم من تاريخ اكتساب القطعية)، وهو موضع يستدعي الإيضاح.'
+      );
+    } else if (hasTravelBan) {
+      points.push(
+        'نطاق وسريان المنع من السفر: التحقق من تاريخ بدء وانتهاء مدة المنع من السفر وارتباطه بانتهاء العقوبة الأصلية.'
+      );
+    }
+  }
+
+  const penaltyCount = [hasPrison, hasTravelBan, hasFine, hasConfiscation, penalties.اشياء_اخرى !== M].filter(Boolean).length;
+  if (isCriminal && penaltyCount >= 2) {
+    points.push(
+      'تعدد العقوبات الأصلية والتبعية: تضمّن الصك أكثر من عقوبة (مثل السجن مع الغرامة أو المنع من السفر أو المصادرة)، مما يستدعي التحقق من حدود كل عقوبة وآلية تنفيذها وعدم التداخل بين الحق العام والخاص.'
+    );
+  }
+
+  if (firstInstanceSummary !== M && appealEffect !== M) {
+    if (/تعديل|تخفيف|تشديد|إلغاء|نقض/i.test(appealEffect)) {
+      points.push(
+        'أثر الاستئناف على الحكم الابتدائي: تضمّن الصك تعديلاً أو إلغاءً للحكم الابتدائي؛ يلزم مطابقة جميع بنود الحكم الابتدائي مع منطوق الاستئناف للتحقق من مصير كل بند وعقوبة أصلية وتبعية لم يُنص عليها صراحةً في التعديل.'
+      );
+    }
+  }
+
+  const amountMatches = Array.from(
+    new Set((normText.match(/[0-9,]{3,}\s*(?:ريال|ر\.س)/g) || []).map((m) => m.replace(/\s+/g, ' ').trim()))
+  );
+  if (amountMatches.length >= 2) {
+    points.push(
+      `تعدد المبالغ المالية في الصك (${amountMatches.slice(0, 3).join('، ')}): يُنصح بالمراجعة الحسابية الدقيقة للمبلغ المحكوم به مقارنة بالمطالبات والدفعات السابقة أو أتعاب المحاماة.`
+    );
+  }
+
+  if (receiptDate === M) {
+    points.push(
+      `تاريخ استلام نسخة الحكم غير ظاهر في نص الصك (تاريخ الصك المستخرج: ${hijriDate})؛ يلزم التحقق من تاريخ تسليم الصك الفعلي في منصة ناجز لضبط المواعيد النظامية بدقة.`
+    );
+  }
+
+  return points;
+}
+
 /**
  * استكمال الحقول المفقودة في نتيجة التحليل (مثل تاريخ الصك أو رقمه) من النص المقروء السليم
  * وإعادة احتساب مدد الاعتراض بدقة إذا اكتمل التاريخ.
@@ -1016,6 +1180,59 @@ export function supplementDeedResultWithLocalText(
     }
   }
 
+  let firstInstance = deedResult.ملخص_الحكم_الابتدائي;
+  if (isMissingVal(firstInstance)) {
+    const localFirst = extractFirstInstanceSummary(extracted.normalizedText);
+    if (!isMissingVal(localFirst)) {
+      firstInstance = localFirst;
+      anyPatched = true;
+    }
+  }
+
+  let appealEffect = deedResult.اسباب_الاستئناف_واثره;
+  if (isMissingVal(appealEffect)) {
+    const localAppeal = extractAppealReasonsAndEffect(extracted.normalizedText);
+    if (!isMissingVal(localAppeal)) {
+      appealEffect = localAppeal;
+      anyPatched = true;
+    }
+  }
+
+  let enforcementStatus = deedResult.حالة_الصيغة_التنفيذية;
+  if (isMissingVal(enforcementStatus)) {
+    const localEnf = extractFinalityAndEnforcementStatus(extracted.normText);
+    if (!isMissingVal(localEnf)) {
+      enforcementStatus = localEnf;
+      anyPatched = true;
+    }
+  }
+
+  const existingAmbiguities = Array.isArray(deedResult.نقاط_الغموض_والتباين)
+    ? deedResult.نقاط_الغموض_والتباين.filter((x: any) => !isMissingVal(x))
+    : [];
+  let ambiguityPoints = existingAmbiguities;
+  if (ambiguityPoints.length === 0) {
+    const localPenalties = detectPenalties(extracted.normText);
+    const localCaseType = detectCaseType(extracted.normText);
+    const localAmbig = detectGenericDeedAmbiguityPoints({
+      normText: extracted.normText,
+      verdict: String(verdict || ''),
+      penalties: localPenalties,
+      firstInstanceSummary: String(firstInstance || M),
+      appealEffect: String(appealEffect || M),
+      receiptDate: String(caseData.تاريخ_استلام_النسخة || M),
+      hijriDate: String(caseData.تاريخ_الصك_هجري || M),
+      isCriminal:
+        localCaseType === 'جزائية' ||
+        String(caseData.نوع_القضية || '').includes('جزائي') ||
+        String(caseData.المحكمة || '').includes('الجزائية'),
+    });
+    if (localAmbig.length > 0) {
+      ambiguityPoints = localAmbig;
+      anyPatched = true;
+    }
+  }
+
   if (!anyPatched) return deedResult;
 
   const mergedPayload = {
@@ -1023,6 +1240,10 @@ export function supplementDeedResultWithLocalText(
     بيانات_القضية: caseData,
     الاطراف: parties,
     منطوق_الحكم_حرفيا: verdict,
+    ملخص_الحكم_الابتدائي: firstInstance || M,
+    اسباب_الاستئناف_واثره: appealEffect || M,
+    حالة_الصيغة_التنفيذية: enforcementStatus || M,
+    نقاط_الغموض_والتباين: ambiguityPoints,
   };
 
   if (dateWasPatched) {
@@ -1060,6 +1281,10 @@ export function analyzeDeedTextToStructuredResult(
   const caseType = detectCaseType(core.normText);
   const verbatimVerdict = extractVerbatimVerdict(text);
   const facts = extractFactsSection(text);
+  const claimsOrCharges = extractClaimsOrChargesSummary(text);
+  const firstInstanceSummary = extractFirstInstanceSummary(text);
+  const appealReasonsAndEffect = extractAppealReasonsAndEffect(text);
+  const finalityAndEnforcementStatus = extractFinalityAndEnforcementStatus(core.normText);
   const evidenceItems = extractEvidenceItems(core.normText);
   const penalties = detectPenalties(core.normText);
 
@@ -1076,7 +1301,7 @@ export function analyzeDeedTextToStructuredResult(
     circuitType: caseType !== M ? caseType : undefined,
     courtName: courtName !== M ? courtName : undefined,
     verdictText: verbatimVerdict !== M ? verbatimVerdict : undefined,
-    finalityText: core.normText.slice(0, 4000),
+    finalityText: `${finalityAndEnforcementStatus !== M ? finalityAndEnforcementStatus : ''} ${core.normText.slice(0, 4000)}`,
   });
 
   const isFinal =
@@ -1088,10 +1313,23 @@ export function analyzeDeedTextToStructuredResult(
   const isSupreme = deadlineEval.isSupremeCourtFinal;
   const isCriminal = caseType === 'جزائية' || courtName.includes('الجزائية');
 
+  const ambiguityPoints = detectGenericDeedAmbiguityPoints({
+    normText: core.normText,
+    verdict: verbatimVerdict,
+    penalties,
+    firstInstanceSummary,
+    appealEffect: appealReasonsAndEffect,
+    receiptDate,
+    hijriDate,
+    isCriminal,
+  });
+
   const finalityLabel = isSupreme
     ? 'حكم نهائي بات صادر من المحكمة العليا'
     : isFinal
-      ? 'نعم — حكم نهائي / تجاوز مدة الاعتراض'
+      ? finalityAndEnforcementStatus.includes('الصيغة التنفيذية')
+        ? 'نعم — حكم نهائي واجب التنفيذ (مذيّل بالصيغة التنفيذية)'
+        : 'نعم — حكم نهائي / تجاوز مدة الاعتراض'
       : deadlineEval.statusCode === 'unknown_date'
         ? 'يلزم التحقق من تاريخ استلام نسخة الصك في منصة ناجز'
         : 'حكم ابتدائي قابل للاعتراض ضمن المدة النظامية';
@@ -1099,9 +1337,13 @@ export function analyzeDeedTextToStructuredResult(
   const appealGuidance = isSupreme
     ? 'الحكم صادر من المحكمة العليا وهو نهائي بات لا يقبل الاستئناف ولا النقض.'
     : isAppellate
-      ? 'الحكم صادر من محكمة الاستئناف؛ لا يجوز استئنافه مجدداً، والطريق النظامي الوحيد للطعن عليه (إن استوفى شروطه ومدته) هو طلب النقض أمام المحكمة العليا.'
+      ? isCriminal
+        ? 'الحكم صادر من محكمة الاستئناف في قضية جزائية؛ لا يجوز استئنافه مجدداً، والطريق النظامي الوحيد للطعن عليه (إن استوفى شروطه ومدته) هو طلب النقض أمام المحكمة العليا وفق المادة (198) من نظام الإجراءات الجزائية، أو التماس إعادة النظر وفق المادة (204) عند توافر حالاته الحصرية.'
+        : 'الحكم صادر من محكمة الاستئناف؛ لا يجوز استئنافه مجدداً، والطريق النظامي الوحيد للطعن عليه (إن استوفى شروطه ومدته) هو طلب النقض أمام المحكمة العليا وفق المادة (193) من نظام المرافعات الشرعية.'
       : isFinal
-        ? `انقضت مدة الاعتراض النظامية (${deadlineEval.daysAllowed} يوماً) أو اكتسب الحكم الصفة النهائية؛ ينتقل النظر للمسارات الاستثنائية كالتماس إعادة النظر عند توافر إحدى الحالات السبع.`
+        ? isCriminal
+          ? `انقضت مدة الاعتراض النظامية (${deadlineEval.daysAllowed} يوماً) أو اكتسب الحكم الصفة النهائية؛ ينتقل النظر للمسارات الاستثنائية كالتماس إعادة النظر وفق المادة (204) من نظام الإجراءات الجزائية أو طلب التفسير/التصحيح عند وجود غموض في المدد أو العقوبات.`
+          : `انقضت مدة الاعتراض النظامية (${deadlineEval.daysAllowed} يوماً) أو اكتسب الحكم الصفة النهائية؛ ينتقل النظر للمسارات الاستثنائية كالتماس إعادة النظر وفق المادة (200) من نظام المرافعات الشرعية عند توافر إحدى الحالات السبع.`
         : `الحكم يقبل الاعتراض بالاستئناف أمام محكمة الاستئناف خلال (${deadlineEval.daysAllowed} يوماً) من تاريخ استلام نسخة الصك وفق ${deadlineEval.statutoryBasis}.`;
 
   const recommendations = buildRoleTailoredRecommendations(userPartyRole, deadlineEval, caseType);
@@ -1118,11 +1360,19 @@ export function analyzeDeedTextToStructuredResult(
     deedNumber !== M || caseNumber !== M
       ? `رقم الصك: ${deedNumber} | رقم القضية: ${caseNumber}.`
       : '',
+    finalityAndEnforcementStatus !== M ? `حالة النهائية والتنفيذ: ${finalityAndEnforcementStatus}.` : '',
     `حالة المدة والاعتراض: ${deadlineEval.statusLabel} (${deadlineEval.statusDetail}).`,
     'ملاحظة الدقة: جرى استخراج البيانات من النص المقروء حرفياً دون اختلاق، وأي خانة لم ترد بالنص أُشير إليها بـ (غير مذكور في نص الصك المرفق).',
   ]
     .filter(Boolean)
     .join(' ');
+
+  const chargesCombined = [
+    claimsOrCharges !== M ? claimsOrCharges : '',
+    citedArticles.length > 0 ? `المواد المذكورة: ${citedArticles.join(' • ')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' — ');
 
   const rawPayload = {
     صفة_المستخدم: userPartyRole,
@@ -1137,22 +1387,34 @@ export function analyzeDeedTextToStructuredResult(
       نوع_القضية: caseType,
     },
     الاطراف: {
-      المدعي: plaintiff,
+      المدعي:
+        plaintiff !== M
+          ? plaintiff
+          : isCriminal && /النيابة\s+العامة|المدعي\s+العام/i.test(core.normText)
+            ? 'النيابة العامة / المدعي العام'
+            : M,
       المدعى_عليه: defendant,
       رقم_هوية_المدعى_عليه: defendantId,
       الجنسية: nationality,
     },
     الوقائع: facts,
-    التهمة_والمادة_النظامية: citedArticles.length > 0 ? citedArticles.join(' • ') : M,
+    التهمة_والمادة_النظامية: chargesCombined || M,
+    ملخص_الحكم_الابتدائي: firstInstanceSummary,
+    اسباب_الاستئناف_واثره: appealReasonsAndEffect,
+    حالة_الصيغة_التنفيذية: finalityAndEnforcementStatus,
+    نقاط_الغموض_والتباين: ambiguityPoints,
     الادلة: evidenceItems,
     منطوق_الحكم_حرفيا: verbatimVerdict,
     العقوبات: penalties,
     التكييف_الشرعي_والنظامي: {
-      طبيعة_النزاع: caseType !== M ? `دعوى ${caseType} وفق بيانات الصك المرفق` : M,
+      طبيعة_النزاع:
+        caseType !== M
+          ? `دعوى ${caseType}${isSupreme ? ' (محكمة عليا)' : isAppellate ? ' (استئناف)' : ' (ابتدائي)'} وفق بيانات الصك المرفق`
+          : M,
       الاساس_الشرعي_والنظامي:
         citedArticles.length > 0
-          ? `استند النص المرفق إلى: ${citedArticles.join('، ')}.`
-          : 'لم تُذكر أرقام مواد نظامية صريحة في الجزء المقروء من الصك المرفق.',
+          ? `استند النص المرفق إلى: ${citedArticles.join('، ')} (النظام الإجرائي الحاكم: ${isCriminal ? 'نظام الإجراءات الجزائية' : caseType === 'تجارية' ? 'نظام المحاكم التجارية ونظام المرافعات الشرعية' : 'نظام المرافعات الشرعية ونظام الإثبات'}).`
+          : `لم تُذكر أرقام مواد نظامية صريحة في الجزء المقروء من الصك المرفق (النظام الإجرائي المرجعي لطبيعة الصك: ${isCriminal ? 'نظام الإجراءات الجزائية' : 'نظام المرافعات الشرعية'}).`,
       المواد_المذكورة_في_الصك: citedArticles.length > 0 ? citedArticles : [M],
     },
     تحليل_التسبيب_القضائي: {
@@ -1172,12 +1434,10 @@ export function analyzeDeedTextToStructuredResult(
           : 'يلزم التحقق من اكتمال ملف الدعوى ومحاضر الضبط الأصلية في ناجز.',
       ],
       نقاط_الضعف_والثغرات: [
+        ...ambiguityPoints.slice(0, 2),
         citedArticles.length === 0
           ? 'عدم إبراز أرقام المواد النظامية المستند إليها بشكل صريح في النص المقروء (يُفحص كاحتمال قصور في التسبيب).'
           : 'يلزم التحقق من أن الدائرة ردت على كل دفع جوهري مؤثر أبداه الخصوم ولم تغفل طلباً منتجاً.',
-        deadlineEval.statusCode === 'unknown_date'
-          ? 'عدم وضوح تاريخ استلام نسخة الحكم في النص؛ يجب التحقق منه فوراً عبر منصة ناجز لحساب الميعاد بدقة.'
-          : 'مطابقة تاريخ استلام نسخة الصك الفعلي مع التاريخ المدون لضبط حساب المدة النظامية.',
       ],
     },
     الموقف_النظامي_الراهن: {
@@ -1190,20 +1450,26 @@ export function analyzeDeedTextToStructuredResult(
     ملاحظات_بعد_فوات_المدة: postDeadline,
     التوصيات_العملية_بالاولوية: recommendations,
     هل_الحكم_نهائي: finalityLabel,
-    الصفة_النهائية: deadlineEval.statusDetail,
-    الاستئناف_والنقض: appealGuidance,
+    الصفة_النهائية:
+      finalityAndEnforcementStatus !== M
+        ? `${finalityAndEnforcementStatus} — ${deadlineEval.statusDetail}`
+        : deadlineEval.statusDetail,
+    الاستئناف_والنقض:
+      appealReasonsAndEffect !== M ? `${appealReasonsAndEffect} — ${appealGuidance}` : appealGuidance,
     التماس_اعادة_النظر: {
       هل_يقبل_التماس: isFinal
-        ? 'يجوز بحث تقديم التماس إعادة النظر فقط عند تحقق إحدى الحالات السبع المنصوص عليها حصراً في المادة (200) مرافعات شرعية / المادة (204) إجراءات جزائية.'
+        ? isCriminal
+          ? 'يجوز بحث تقديم التماس إعادة النظر في الأحكام الجزائية النهائية عند تحقق إحدى الحالات الحصرية المنصوص عليها في المادة (204) من نظام الإجراءات الجزائية.'
+          : 'يجوز بحث تقديم التماس إعادة النظر فقط عند تحقق إحدى الحالات السبع المنصوص عليها حصراً في المادة (200) من نظام المرافعات الشرعية.'
         : 'لا يُلجأ للالتماس ما دامت مدة الاعتراض بالاستئناف أو النقض قائمة؛ يُقدّم الاعتراض العادي أولاً.',
       السبب:
-        'الالتماس طريق طعن غير عادي مقيد بحالات حصرية (مثل ظهور أوراق قاطعة بعد الحكم، أو غش الخصم، أو تزوير مستند بُني عليه الحكم، أو الحكم بما لم يطلبه الخصوم).',
+        'الالتماس طريق طعن غير عادي مقيد بحالات حصرية (مثل ظهور أوراق أو وقائع جديدة قاطعة بعد الحكم، أو غش، أو تزوير مستند بُني عليه الحكم، أو تناقض المنطوق).',
       الشروط_المطلوبة:
-        'تقديم الالتماس خلال 30 يوماً من تاريخ العلم بالسبب المبيح، وإرفاق ما يثبت توافر الحالة النظامية بدقة.',
+        'تقديم الالتماس خلال 30 يوماً من تاريخ العلم الثابت بالسبب المبيح، وإرفاق ما يثبت توافر الحالة النظامية بدقة.',
     },
     تنبيهات_الدقة: [
-      'تم إجراء الفحص المباشر على النص المستخرج من الصك حرفياً دون أي إضافة أو اختلاق.',
-      'تأكد دائماً من مطابقة تاريخ استلام نسخة الحكم في منصة ناجز قبل احتساب آخر يوم للاعتراض.',
+      ...ambiguityPoints,
+      'تم إجراء الفحص المباشر على النص المستخرج من الصك حرفياً دون أي إضافة أو اختلاق، ويلزم مراجعة المختص وملف القضية الأصلي في منصة ناجز.',
     ],
     ملخص_بسيط_للمواطن: simpleSummary,
   };

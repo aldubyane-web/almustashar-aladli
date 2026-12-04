@@ -114,6 +114,10 @@ export interface HighAccuracyDeedAnalysis {
   هل_الحكم_نهائي: string;
   الصفة_النهائية: string;
   الاستئناف_والنقض: string;
+  ملخص_الحكم_الابتدائي?: string;
+  اسباب_الاستئناف_واثره?: string;
+  حالة_الصيغة_التنفيذية?: string;
+  نقاط_الغموض_والتباين?: string[];
   التماس_اعادة_النظر: {
     هل_يقبل_التماس: string;
     السبب: string;
@@ -293,7 +297,23 @@ function formatFullAnalysisAsText(rawResult: HighAccuracyDeedAnalysis): string {
     `- نوع المدة النظامية: ${standing?.نوع_المدة || '30 يوماً (عادي)'}`,
     `- ملخص الموقف: ${standing?.ملخص_الموقف || result.الصفة_النهائية}`,
     `- الاستئناف والنقض: ${result.الاستئناف_والنقض}`,
+    ...(result.ملخص_الحكم_الابتدائي && result.ملخص_الحكم_الابتدائي !== MISSING_DATA_PLACEHOLDER
+      ? [`- ملخص الحكم الابتدائي: ${result.ملخص_الحكم_الابتدائي}`]
+      : []),
+    ...(result.اسباب_الاستئناف_واثره && result.اسباب_الاستئناف_واثره !== MISSING_DATA_PLACEHOLDER
+      ? [`- أسباب الاستئناف وأثره: ${result.اسباب_الاستئناف_واثره}`]
+      : []),
+    ...(result.حالة_الصيغة_التنفيذية && result.حالة_الصيغة_التنفيذية !== MISSING_DATA_PLACEHOLDER
+      ? [`- حالة الصيغة التنفيذية: ${result.حالة_الصيغة_التنفيذية}`]
+      : []),
     `- السجن: ${pen.السجن} | الغرامة: ${pen.الغرامة} | المنع من السفر: ${pen.المنع_من_السفر} | المصادرة: ${pen.المصادرة} | أخرى: ${pen.اشياء_اخرى}`,
+    ...(Array.isArray(result.نقاط_الغموض_والتباين) && result.نقاط_الغموض_والتباين.length > 0
+      ? [
+          '',
+          'نقاط الغموض أو التباين أو الحساب المستخرجة من الصك:',
+          ...result.نقاط_الغموض_والتباين.map((pt, idx) => `${idx + 1}. ${pt}`),
+        ]
+      : []),
     '',
   ];
 
@@ -1972,6 +1992,78 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
                     </p>
                   </div>
                 </div>
+
+                {/* قراءة شاملة إضافية: الحكم الابتدائي، أسباب الاستئناف وأثره، والصيغة التنفيذية */}
+                {(Boolean(
+                  result.ملخص_الحكم_الابتدائي &&
+                    result.ملخص_الحكم_الابتدائي !== MISSING_DATA_PLACEHOLDER
+                ) ||
+                  Boolean(
+                    result.اسباب_الاستئناف_واثره &&
+                      result.اسباب_الاستئناف_واثره !== MISSING_DATA_PLACEHOLDER
+                  ) ||
+                  Boolean(
+                    result.حالة_الصيغة_التنفيذية &&
+                      result.حالة_الصيغة_التنفيذية !== MISSING_DATA_PLACEHOLDER
+                  )) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                    {result.ملخص_الحكم_الابتدائي &&
+                      result.ملخص_الحكم_الابتدائي !== MISSING_DATA_PLACEHOLDER && (
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                          <div className="text-xs font-bold text-amber-300">
+                            ملخص الحكم الابتدائي
+                          </div>
+                          <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">
+                            {result.ملخص_الحكم_الابتدائي}
+                          </p>
+                        </div>
+                      )}
+                    {result.اسباب_الاستئناف_واثره &&
+                      result.اسباب_الاستئناف_واثره !== MISSING_DATA_PLACEHOLDER && (
+                        <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
+                          <div className="text-xs font-bold text-emerald-300">
+                            أسباب الاستئناف وأثره على الحكم الابتدائي
+                          </div>
+                          <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">
+                            {result.اسباب_الاستئناف_واثره}
+                          </p>
+                        </div>
+                      )}
+                    {result.حالة_الصيغة_التنفيذية &&
+                      result.حالة_الصيغة_التنفيذية !== MISSING_DATA_PLACEHOLDER && (
+                        <div className="bg-slate-950/70 border border-emerald-700/40 rounded-xl p-3.5 space-y-1.5">
+                          <div className="text-xs font-bold text-emerald-400">
+                            حالة الصيغة التنفيذية والنفاذ
+                          </div>
+                          <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">
+                            {result.حالة_الصيغة_التنفيذية}
+                          </p>
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {/* نقاط الغموض أو التباين أو الحساب المستخرجة من نص الصك */}
+                {Array.isArray(result.نقاط_الغموض_والتباين) &&
+                  result.نقاط_الغموض_والتباين.length > 0 && (
+                    <div className="bg-amber-950/20 border border-amber-700/40 rounded-xl p-4 space-y-2">
+                      <div className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          نقاط الغموض أو التباين أو الحساب المستخرجة من الصك (تُوظّف تلقائياً عند
+                          صياغة المذكرات):
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-200">
+                        {result.نقاط_الغموض_والتباين.map((pt, idx) => (
+                          <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                            <span className="text-amber-400 font-bold">{idx + 1}.</span>
+                            <span>{pt}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                 <div className="space-y-2">
                   <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">

@@ -243,6 +243,21 @@ export type LegalMemoCategoryId =
   | 'incidental_requests_defense'
   | 'correction_interpretation_request';
 
+export interface LegalMemoAmbiguityItem {
+  topic: string;
+  detailsFromDeed: string;
+  verificationNeeded: string;
+}
+
+export interface ProcedureSuitabilityAlert {
+  level: 'compatible' | 'review_needed' | 'mismatch';
+  title: string;
+  summary: string;
+  recommendedStatutes: string[];
+  suggestedAlternativeMemo?: LegalMemoCategoryId;
+  suggestedActionText: string;
+}
+
 export interface LegalMemoContext {
   sourceLabel: string;
   userPartyRole?: UserPartyRole;
@@ -258,6 +273,12 @@ export interface LegalMemoContext {
   defendant?: string;
   defendantId?: string;
   verbatimFacts?: string;
+  claimsOrCharges?: string;
+  firstInstanceJudgment?: string;
+  appealReasonsAndEffect?: string;
+  finalityAndEnforcementStatus?: string;
+  penaltiesSummary?: string;
+  ambiguityPoints?: string[];
   verbatimVerdict?: string;
   reasoningSummary?: string;
   reasoningDefects?: string[];
@@ -269,6 +290,9 @@ export interface LegalMemoContext {
   proceduralViolations?: string[];
   isJudgmentDeed: boolean;
   isFinalOrDeadlineExceeded: boolean;
+  isAppellateDeed?: boolean;
+  isSupremeCourtDeed?: boolean;
+  hasEnforceableFormula?: boolean;
   isUrgent?: boolean;
   appealDaysAllowed?: number;
   daysElapsed?: number | null;
@@ -289,6 +313,8 @@ export interface DraftedMemorandumResult {
   memoTitle: string;
   draftText: string;
   deadlineAlert?: string;
+  procedureSuitabilityAlert?: ProcedureSuitabilityAlert;
+  detectedAmbiguities?: LegalMemoAmbiguityItem[];
   reconsiderationReasonFound?: boolean | null;
   reconsiderationGroundCited?: string;
   independentAdvisoryNotes?: {

@@ -666,6 +666,12 @@ export function normalizeHighAccuracyDeedResult(
     },
     الوقائع: cleanVal(parsed['الوقائع']),
     التهمة_والمادة_النظامية: cleanVal(parsed['التهمة_والمادة_النظامية']),
+    ملخص_الحكم_الابتدائي: cleanVal(parsed['ملخص_الحكم_الابتدائي']),
+    اسباب_الاستئناف_واثره: cleanVal(parsed['اسباب_الاستئناف_واثره']),
+    حالة_الصيغة_التنفيذية: cleanVal(parsed['حالة_الصيغة_التنفيذية']),
+    نقاط_الغموض_والتباين: normalizeStringArray(parsed['نقاط_الغموض_والتباين'], {
+      allowEmpty: true,
+    }),
     التكييف_الشرعي_والنظامي: {
       طبيعة_النزاع: cleanVal(qualificationInfo['طبيعة_النزاع'] || caseInfo['نوع_القضية']),
       الاساس_الشرعي_والنظامي: cleanVal(

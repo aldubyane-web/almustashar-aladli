@@ -2,8 +2,10 @@ import {
   AnalysisResult,
   DraftedMemorandumResult,
   LegalMemoAlternativePath,
+  LegalMemoAmbiguityItem,
   LegalMemoCategoryId,
   LegalMemoContext,
+  ProcedureSuitabilityAlert,
   UserPartyRole,
 } from '../types/legal';
 import {
@@ -25,6 +27,20 @@ export interface LegalMemoOptionMeta {
   description: string;
   statutoryContext: string;
   defaultRole: string;
+}
+
+export interface DetectedDeedNature {
+  isCriminal: boolean;
+  isCommercial: boolean;
+  isLabor: boolean;
+  isPersonalStatus: boolean;
+  isAdministrative: boolean;
+  isAppellate: boolean;
+  isSupreme: boolean;
+  isFinal: boolean;
+  hasEnforceableFormula: boolean;
+  hasExpertReport: boolean;
+  natureLabel: string;
 }
 
 export function getUserPartyRoleLabel(role?: UserPartyRole): string {
@@ -71,7 +87,7 @@ export const LEGAL_MEMO_OPTIONS: LegalMemoOptionMeta[] = [
     subtitle: 'الاعتراض على الحكم ضمن المدة النظامية (30 يوماً / 10 أيام مستعجل)',
     description:
       'تُصاغ للاعتراض على الحكم الابتدائي ضمن المدة النظامية، وتعرض منطوق الحكم ومواضع الاعتراض في الأسباب والتسبيب وأسباب الاستئناف وطلبات المستأنِف مع تنبيه صريح بالتحقق من المدة النظامية المتبقية.',
-    statutoryContext: 'المادة (187) مرافعات شرعية / المادة (194) إجراءات جزائية',
+    statutoryContext: 'المادة (187) مرافعات شرعية / المادة (194) إجراءات جزائية / المادة (79) محاكم تجارية',
     defaultRole: 'المستأنِف (المحكوم ضده) / وكيله الشرعي',
   },
   {
@@ -114,8 +130,8 @@ export const LEGAL_MEMO_OPTIONS: LegalMemoOptionMeta[] = [
     shortTitle: 'تصحيح / تفسير حكم',
     subtitle: 'نموذج مساند — تصحيح خطأ مادي كتابي/حسابي أو تفسير غموض المنطوق',
     description:
-      'يُقدم للدائرة مصدرة الحكم لتصحيح ما وقع في الصك من أخطاء مادية بحتة كتابية أو حسابية، أو لتفسير غموض أو لبس ورد في منطوق الحكم.',
-    statutoryContext: 'المواد (171 - 173) من نظام المرافعات الشرعية',
+      'يُقدم للدائرة مصدرة الحكم لتصحيح ما وقع في الصك من أخطاء مادية بحتة كتابية أو حسابية، أو لتفسير غموض أو لبس ورد في منطوق الحكم، مع مراعاة طبيعة الصك (حقوقي/جزائي/استئناف).',
+    statutoryContext: 'المواد (171 - 173) مرافعات شرعية (والمادة 218 إجراءات جزائية للقضايا الجزائية)',
     defaultRole: 'طالب التصحيح أو التفسير / وكيله الشرعي',
   },
 ];
@@ -130,7 +146,10 @@ function cleanOrUndefined(val?: string | null): string | undefined {
     trimmed === 'غير مذكور' ||
     trimmed === 'غير محدد' ||
     trimmed === 'غير مذكورة' ||
-    trimmed === 'غير مذكور في نص الصك المرفق'
+    trimmed === '(غير مذكور)' ||
+    trimmed === 'غير مذكور في نص الصك المرفق' ||
+    trimmed === '(غير مذكور في نص الصك المرفق)' ||
+    trimmed === 'لا يوجد'
   ) {
     return undefined;
   }
@@ -139,6 +158,564 @@ function cleanOrUndefined(val?: string | null): string | undefined {
 
 export function valueOrPlaceholder(val?: string | null): string {
   return cleanOrUndefined(val) || MEMO_MISSING_PLACEHOLDER;
+}
+
+function buildPenaltiesSummaryFromObject(penalties?: Record<string, any> | null): string | undefined {
+  if (!penalties || typeof penalties !== 'object') return undefined;
+  const entries: Array<[string, any]> = [
+    ['السجن', penalties.السجن],
+    ['الغرامة', penalties.الغرامة],
+    ['المنع من السفر', penalties.المنع_من_السفر],
+    ['المصادرة', penalties.المصادرة],
+    ['عقوبات أو التزامات أخرى', penalties.اشياء_اخرى],
+  ];
+  const parts = entries
+    .map(([label, raw]) => {
+      const cleaned = cleanOrUndefined(raw);
+      return cleaned ? `${label}: ${cleaned}` : null;
+    })
+    .filter(Boolean) as string[];
+  return parts.length > 0 ? parts.join(' | ') : undefined;
+}
+
+/**
+ * تصنيف عام لطبيعة الصك أو المستند (جزائي / تجاري / عمالي / أحوال شخصية / إداري / استئناف / نهائي / واجب النفاذ)
+ * ينطبق على أي صك يرفعه المستخدم دون ربطه بقضية محددة.
+ */
+export function detectDeedNature(ctx: LegalMemoContext | null): DetectedDeedNature {
+  const combined = [
+    ctx?.courtName,
+    ctx?.circuitName,
+    ctx?.caseClassification,
+    ctx?.plaintiff,
+    ctx?.claimsOrCharges,
+    ctx?.verbatimFacts,
+    ctx?.verbatimVerdict,
+    ctx?.firstInstanceJudgment,
+    ctx?.appealReasonsAndEffect,
+    ctx?.finalityAndEnforcementStatus,
+    ctx?.penaltiesSummary,
+    ctx?.deadlineStatusLabel,
+    ctx?.deadlineStatusDetail,
+    ctx?.rawTextExcerpt,
+    ...(ctx?.explicitStatutesInDocument || []),
+  ]
+    .filter(Boolean)
+    .join(' \n ');
+
+  const isCriminal =
+    /المحكمة\s+الجزائية|دائرة\s+جزائية|الدائرة\s+الجزائية|قضية\s+جزائية|دعوى\s+جزائية|جزائي|النيابة\s+العامة|المدعي\s+العام|نظام\s+الإجراءات\s+الجزائية|مكافحة\s+المخدرات|الجرائم\s+المعلوماتية|تعزير|إدانة\s+المدعى\s+عليه|عقوبة\s+السجن|بالسجن|منعه\s+من\s+السفر|المنع\s+من\s+السفر|حق\s+عام/u.test(
+      combined
+    );
+  const isCommercial =
+    !isCriminal &&
+    /المحكمة\s+التجارية|الدائرة\s+التجارية|قضية\s+تجارية|نظام\s+المحاكم\s+التجارية|عقد\s+تجاري|سجل\s+تجاري|أوراق\s+تجارية/u.test(
+      combined
+    );
+  const isLabor =
+    !isCriminal &&
+    /المحكمة\s+العمالية|الدائرة\s+العمالية|دعوى\s+عمالية|نظام\s+العمل|مكافأة\s+نهاية\s+الخدمة|فصل\s+تعسفي/u.test(
+      combined
+    );
+  const isPersonalStatus =
+    !isCriminal &&
+    /محكمة\s+الأحوال\s+الشخصية|الأحوال\s+الشخصية|نظام\s+الأحوال\s+الشخصية|نفقة|حضانة|فسخ\s+نكاح|خلع|طلاق/u.test(
+      combined
+    );
+  const isAdministrative =
+    /ديوان\s+المظالم|المحكمة\s+الإدارية|المرافعات\s+أمام\s+ديوان\s+المظالم/u.test(combined);
+
+  const courtIdentity = `${ctx?.courtName || ''} ${ctx?.circuitName || ''}`;
+  const isSupreme =
+    Boolean(ctx?.isSupremeCourtDeed) || /المحكمة\s+العليا/u.test(courtIdentity);
+  const isAppellate =
+    Boolean(ctx?.isAppellateDeed) ||
+    /محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف/u.test(courtIdentity) ||
+    /حكم\s+الاستئناف|أيدت\s+الدائرة|تأييد\s+الحكم|تعديل\s+الحكم\s+الابتدائي|نقض\s+الحكم\s+الابتدائي|إلغاء\s+الحكم\s+الابتدائي/u.test(
+      combined
+    );
+  const hasEnforceableFormula =
+    Boolean(ctx?.hasEnforceableFormula) ||
+    /الصيغة\s+التنفيذية|مذيل\s+بالصيغة\s+التنفيذية|واجب\s+النفاذ|النفاذ\s+المعجل|سند\s+تنفيذي|صالح\s+للتنفيذ/u.test(
+      combined
+    );
+  const isFinal =
+    Boolean(ctx?.isFinalOrDeadlineExceeded) ||
+    isSupreme ||
+    hasEnforceableFormula ||
+    /اكتسب\s+الصفة\s+النهائية|اكتسب\s+القطعية|حكم\s+نهائي|حكماً\s+نهائياً|نهائي\s+واجب\s+النفاذ|قطعي|غير\s+قابل\s+للاعتراض/u.test(
+      combined
+    );
+  const hasExpertReport =
+    Boolean(cleanOrUndefined(ctx?.expertReportDetails)) ||
+    /تقرير\s+الخبرة|الخبير\s+المحاسبي|الخبير\s+الهندسي|جهة\s+الخبرة|منصة\s+خبرة|ندب\s+خبير/u.test(
+      combined
+    );
+
+  const domainPart = isCriminal
+    ? 'جزائي'
+    : isCommercial
+    ? 'تجاري'
+    : isLabor
+    ? 'عمالي'
+    : isPersonalStatus
+    ? 'أحوال شخصية'
+    : isAdministrative
+    ? 'إداري (ديوان المظالم)'
+    : 'حقوقي / عام';
+
+  const stagePart = isSupreme
+    ? 'صادر عن المحكمة العليا'
+    : isAppellate
+    ? 'استئناف'
+    : ctx?.isJudgmentDeed
+    ? 'ابتدائي'
+    : 'مستند / أوراق دعوى';
+
+  const finalityPart = hasEnforceableFormula
+    ? 'ومذيل بالصيغة التنفيذية / واجب النفاذ'
+    : isFinal
+    ? 'نهائي / مكتسب القطعية'
+    : ctx?.isJudgmentDeed
+    ? 'غير ثابت القطعية أو ضمن المدة'
+    : '';
+
+  return {
+    isCriminal,
+    isCommercial,
+    isLabor,
+    isPersonalStatus,
+    isAdministrative,
+    isAppellate,
+    isSupreme,
+    isFinal,
+    hasEnforceableFormula,
+    hasExpertReport,
+    natureLabel: [stagePart, domainPart, finalityPart].filter(Boolean).join(' — '),
+  };
+}
+
+/**
+ * استخراج مواضع الغموض أو التباين أو الحساب من نص الصك نفسه بشكل عام لأي صك قضائي،
+ * مع تحديد ما يلزم التحقق منه من ملف القضية أو ملاحظات المستخدم بدقة.
+ */
+export function extractStructuredAmbiguitiesForMemo(
+  ctx: LegalMemoContext | null,
+  userNotes?: string
+): LegalMemoAmbiguityItem[] {
+  const items: LegalMemoAmbiguityItem[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (key: string, item: LegalMemoAmbiguityItem) => {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    items.push(item);
+  };
+
+  const verdict = cleanOrUndefined(ctx?.verbatimVerdict) || '';
+  const penalties = cleanOrUndefined(ctx?.penaltiesSummary) || '';
+  const firstInstance = cleanOrUndefined(ctx?.firstInstanceJudgment) || '';
+  const appealEffect = cleanOrUndefined(ctx?.appealReasonsAndEffect) || '';
+  const finalityText = cleanOrUndefined(ctx?.finalityAndEnforcementStatus) || '';
+  const facts = cleanOrUndefined(ctx?.verbatimFacts || ctx?.rawTextExcerpt) || '';
+  const fullText = [verdict, penalties, firstInstance, appealEffect, finalityText, facts].join('\n');
+
+  // 1) تضمين نقاط الغموض المستخرجة مسبقاً من محرك التحليل
+  if (Array.isArray(ctx?.ambiguityPoints)) {
+    ctx.ambiguityPoints.forEach((rawPoint, idx) => {
+      const cleaned = cleanOrUndefined(rawPoint);
+      if (!cleaned) return;
+      const key = cleaned.slice(0, 48);
+      let verificationNeeded =
+        'مراجعة ملف القضية ومحاضر الجلسات أو قرارات التنفيذ للتحقق من التفصيل المفقود وتثبيته قبل تقديم الطلب.';
+      if (/سجن|إيقاف|توقيف/u.test(cleaned)) {
+        verificationNeeded =
+          'التحقق من تاريخ بدء الإيقاف الفعلي وبيان مدد التوقيف السابقة لدى إدارة السجون / دائرة التنفيذ الجزائي ومطابقتها مع تاريخ انتهاء المحكومية.';
+      } else if (/سفر|تبعية/u.test(cleaned)) {
+        verificationNeeded =
+          'التثبت من النص النظامي والملف حول تاريخ بدء سريان المنع من السفر (من انتهاء تنفيذ السجن أم من تاريخ اكتساب الحكم القطعية) وجهة تنفيذه.';
+      } else if (/استئناف|ابتدائي|تعديل/u.test(cleaned)) {
+        verificationNeeded =
+          'مقارنة نسخة صك الحكم الابتدائي بصك حكم الاستئناف لحصر البنود المعدّلة والبنود المؤيّدة بدقة قبل صياغة الطلب النهائي.';
+      } else if (/مبلغ|ريال|غرامة|حساب/u.test(cleaned)) {
+        verificationNeeded =
+          'مراجعة كشف الحساب والفواتير أو منطوق الصك للتأكد من تطابق المجموع الحسابي وعدم وجود ازدواج أو خطأ رقمي.';
+      }
+      pushUnique(`ctx_${idx}_${key}`, {
+        topic: cleaned.length > 90 ? `${cleaned.slice(0, 88)}...` : cleaned,
+        detailsFromDeed: cleaned,
+        verificationNeeded,
+      });
+    });
+  }
+
+  // 2) فحص آلي عام لنص الصك لاكتشاف نقاط الحساب أو التباين إذا لم تكن مضافة مسبقاً
+  const hasPrison = /(?:السجن|سجن|حبس|إيقاف|توقيف)\s*(?:لمدة|مدة|تبلغ)?\s*[^\n،.؛]{0,45}/u.test(fullText);
+  const hasTravelBan = /(?:المنع\s+من\s+السفر|منعه?\s+من\s+السفر)[^\n،.؛]{0,60}/u.test(fullText);
+  const hasFine = /(?:غرامة\s+مالية|غرامة\s+قدرها|بغرامة)[^\n،.؛]{0,50}/u.test(fullText);
+  const hasConfiscation = /(?:مصادرة|إتلاف)[^\n،.؛]{0,50}/u.test(fullText);
+  const hasPriorDetentionWord = /(?:إيقاف|توقيف|موقوف|منذ\s+تاريخ|يُحتسب|تُحتسب|احتساب)/u.test(fullText);
+
+  if (hasPrison && !items.some((i) => /سجن|إيقاف|توقيف/u.test(i.detailsFromDeed))) {
+    const prisonMatch = fullText.match(/(?:السجن|سجن|حبس)[^\n.؛]{0,90}/u);
+    pushUnique('prison_duration_calc', {
+      topic: 'آلية احتساب مدة السجن وبدء سريانها ومدد التوقيف السابقة',
+      detailsFromDeed: prisonMatch
+        ? `ورد في نص الصك ما يتعلق بعقوبة السجن: «${prisonMatch[0].trim()}»${
+            hasPriorDetentionWord ? ' مع إشارة إلى الإيقاف أو الاحتساب.' : ' دون تفصيل حسابي كامل لتاريخ بدء التنفيذ أو مدد الإيقاف السابقة في النص المتاح.'
+          }`
+        : 'يتضمن الصك عقوبة سالبة للحرية تستوجب التحقق من آلية احتساب بدايتها ومدد الإيقاف السابقة.',
+      verificationNeeded:
+        'يُستكمل من ملف القضية وبيان إدارة السجون/التنفيذ الجزائي: تاريخ القبض أو الإيقاف الفعلي، مدد الإفراج المؤقت إن وجدت، وهل تضمن الحكم احتساب مدة الإيقاف ضمن المدة المحكوم بها.',
+    });
+  }
+
+  if (hasTravelBan && !items.some((i) => /سفر/u.test(i.detailsFromDeed))) {
+    const travelMatch = fullText.match(/(?:المنع\s+من\s+السفر|منعه?\s+من\s+السفر)[^\n.؛]{0,90}/u);
+    pushUnique('travel_ban_start', {
+      topic: 'العقوبة التبعية (المنع من السفر) وتاريخ بدء سريانها',
+      detailsFromDeed: travelMatch
+        ? `ورد في الصك: «${travelMatch[0].trim()}»${
+            hasPrison
+              ? ' بالتزامن مع عقوبة السجن، مما يستدعي إيضاح تاريخ بدء احتساب المنع من السفر (هل يبدأ بعد انتهاء تنفيذ السجن فعلياً أم من تاريخ اكتساب القطعية).'
+              : ' ويستدعي التحقق من تاريخ بدء سريان المنع من السفر وآلية رفعه بانتهاء مدته.'
+          }`
+        : 'يتضمن الصك عقوبة المنع من السفر وتحتاج إلى إيضاح بداية سريانها مقارنة بباقي العقوبات.',
+      verificationNeeded:
+        'يُتحقق من نص منطوق الصك الأصلي ومنصة أبشر/دائرة التنفيذ الجزائي لتحديد تاريخ بدء سريان المنع من السفر ومطابقته مع انتهاء العقوبة الأصلية.',
+    });
+  }
+
+  const penaltyCount = [hasPrison, hasTravelBan, hasFine, hasConfiscation].filter(Boolean).length;
+  if (
+    penaltyCount >= 2 &&
+    !items.some((i) => /تداخل|تبعية|أصلية/u.test(i.topic))
+  ) {
+    pushUnique('primary_vs_accessory_penalties', {
+      topic: 'العلاقة بين العقوبات الأصلية والتبعية وترتيب تنفيذها',
+      detailsFromDeed: penalties
+        ? `اجتمعت في الصك عدة عقوبات/التزامات: (${penalties})، ما يستلزم التحقق من استقلال كل عقوبة أو تبعيتها وترتيب تنفيذها.`
+        : 'يتضمن الصك أكثر من عقوبة أصلية وتبعية تستلزم التحقق من نطاق وآلية تنفيذ كل منها دون لبس.',
+      verificationNeeded:
+        'يُتحقق من ملف التنفيذ ونسخة الصك الكاملة بشأن ما إذا كانت العقوبات التبعية تتأثر بتعديل العقوبة الأصلية أو الإعفاء/العفو.',
+    });
+  }
+
+  const hasAppealModification =
+    Boolean(appealEffect || firstInstance) &&
+    /(?:تعديل|تخفيف|تشديد|إلغاء|نقض|عدلت|أيدت\s+مع|تأييد\s+جزئي|خلاف\s+ما\s+قضت)/u.test(
+      `${appealEffect} ${verdict} ${firstInstance}`
+    );
+  if (hasAppealModification && !items.some((i) => /الاستئناف.*الابتدائي|الابتدائي.*الاستئناف/u.test(i.topic))) {
+    pushUnique('appeal_vs_first_instance', {
+      topic: 'أثر حكم الاستئناف على بنود الحكم الابتدائي',
+      detailsFromDeed: `يشير الصك إلى علاقة تعديل أو تأييد جزئي بين الحكم الابتدائي وحكم الاستئناف (${
+        appealEffect || firstInstance
+      })، مما يقتضي حصر البنود التي شملها التعديل والبنود التي بقيت سارية من الحكم الابتدائي.`,
+      verificationNeeded:
+        'تُرفق نسخة الحكم الابتدائي مع صك الاستئناف لمقارنة كل فقرة من المنطوق والتأكد من عدم بقاء أي تعارض أو غموض عند التنفيذ.',
+    });
+  }
+
+  const amountMatches = fullText.match(/\d[\d,٬.]{1,}\s*(?:ريال|ر\.س|ألف\s+ريال|مليون\s+ريال)/gu) || [];
+  const uniqueAmounts = Array.from(new Set(amountMatches.map((m) => m.trim())));
+  if (uniqueAmounts.length >= 2 && !items.some((i) => /حسابي|مبالغ|ريال/u.test(i.topic))) {
+    pushUnique('financial_amounts_audit', {
+      topic: 'التدقيق الحسابي للمبالغ المالية المتعددة في الصك',
+      detailsFromDeed: `وردت عدة مبالغ مالية في نص الصك (${uniqueAmounts.slice(0, 4).join(' ، ')})، مما يستدعي التأكد من سلامة الجمع أو الخصم وعدم وجود خطأ حسابي أو تداخل بين المبالغ.`,
+      verificationNeeded:
+        'يُراجع كشف الحساب أو تقرير الخبرة المحاسبي في ملف القضية لمطابقة الأرقام الإجمالية والجزئية في الحيثيات مع المنطوق.',
+    });
+  }
+
+  if (
+    ctx?.isJudgmentDeed &&
+    !cleanOrUndefined(ctx?.receiptDate) &&
+    !items.some((i) => /تاريخ\s+استلام/u.test(`${i.topic} ${i.detailsFromDeed}`))
+  ) {
+    pushUnique('missing_receipt_date', {
+      topic: 'تاريخ استلام نسخة الصك أو تاريخ اكتساب القطعية',
+      detailsFromDeed:
+        'لم يرد تاريخ استلام نسخة الحكم عبر منصة ناجز صراحةً في نص الصك المرفق، وهو عنصر جوهري لضبط المواعيد الإجرائية وحساب بدايات المدد.',
+      verificationNeeded:
+        'يُتحقق من سجل التبليغات وتسليم نسخة الحكم في بوابة ناجز لتحديد التاريخ الدقيق للاستلام أو لاكتساب الصفة النهائية.',
+    });
+  }
+
+  const cleanedNotes = cleanOrUndefined(userNotes);
+  if (cleanedNotes) {
+    pushUnique('user_notes_point', {
+      topic: 'موضع إشكال أو ملاحظة مضافة من مقدم الطلب',
+      detailsFromDeed: cleanedNotes,
+      verificationNeeded:
+        'مطابقة هذه الملاحظة مع أصل الصك وأوراق ملف القضية والمستندات المؤيدة قبل التقديم الرسمي.',
+    });
+  }
+
+  return items;
+}
+
+/**
+ * تقييم ملاءمة نوع المذكرة والنظام السعودي المستند إليه لطبيعة الصك (جزائي / حقوقي / تجاري / استئناف / نهائي).
+ */
+export function evaluateProcedureAndStatuteSuitability(
+  memoTypeId: LegalMemoCategoryId,
+  ctx: LegalMemoContext | null
+): ProcedureSuitabilityAlert {
+  const nature = detectDeedNature(ctx);
+
+  const baseStatutes = nature.isCriminal
+    ? [
+        'نظام الإجراءات الجزائية',
+        'المادة (218) من نظام الإجراءات الجزائية (الإحالة التكميلية لنظام المرافعات الشرعية فيما لم يرد فيه نص وبما لا يتعارض مع طبيعة الدعوى الجزائية)',
+      ]
+    : nature.isCommercial
+    ? ['نظام المحاكم التجارية', 'نظام المرافعات الشرعية', 'نظام الإثبات']
+    : nature.isLabor
+    ? ['نظام العمل', 'نظام المرافعات الشرعية', 'نظام الإثبات']
+    : nature.isPersonalStatus
+    ? ['نظام الأحوال الشخصية', 'نظام المرافعات الشرعية', 'نظام الإثبات']
+    : nature.isAdministrative
+    ? ['نظام المرافعات أمام ديوان المظالم']
+    : ['نظام المرافعات الشرعية', 'نظام الإثبات'];
+
+  if (memoTypeId === 'appeal_brief') {
+    if (nature.isSupreme) {
+      return {
+        level: 'mismatch',
+        title: 'تنبيه إجرائي حرج: الصك صادر عن المحكمة العليا ولا يقبل الاستئناف',
+        summary: `طبيعة الصك المرصودة (${nature.natureLabel}) تشير إلى صدور الحكم عن المحكمة العليا؛ وبناءً عليه لا يصح نظاماً تقديم لائحة استئناف عليه.`,
+        recommendedStatutes: nature.isCriminal
+          ? ['المادة (204) من نظام الإجراءات الجزائية', 'المادة (218) إجراءات جزائية مع المواد (171 - 173) مرافعات شرعية']
+          : ['المادة (200) من نظام المرافعات الشرعية', 'المواد (171 - 173) من نظام المرافعات الشرعية'],
+        suggestedAlternativeMemo: 'reconsideration_petition',
+        suggestedActionText:
+          'تحقق من توافر أحد الأسباب الحصرية لالتماس إعادة النظر، أو قدّم طلباً لتصحيح/تفسير المنطوق فقط إذا وُجد خطأ مادي أو لبس ظاهر.',
+      };
+    }
+
+    if (nature.isAppellate) {
+      return {
+        level: 'mismatch',
+        title: 'تنبيه إجرائي: الصك حكم استئناف ولا يُطعن فيه بلائحة استئناف جديدة',
+        summary: `الصك المرفق ذو طبيعة (${nature.natureLabel}) وصادر عن محكمة الاستئناف؛ لذا فإن قالب «لائحة الاستئناف» غير ملائم لإعادة الطعن أمام الاستئناف، بل يكون المسار النظامي هو دراسة «طلب النقض أمام المحكمة العليا» خلال المدة النظامية، أو «التماس إعادة النظر» عند توافر سببه الحصري، أو «طلب تصحيح/تفسير» عند وجود خطأ مادي أو غموض.`,
+        recommendedStatutes: nature.isCriminal
+          ? [
+              'المادة (198) من نظام الإجراءات الجزائية (النقض أمام المحكمة العليا)',
+              'المادة (204) من نظام الإجراءات الجزائية (التماس إعادة النظر)',
+            ]
+          : nature.isCommercial
+          ? [
+              'نظام المحاكم التجارية وأحكام النقض أمام المحكمة العليا (م 193 مرافعات)',
+              'المادة (86) من نظام المحاكم التجارية والمادة (200) مرافعات شرعية',
+            ]
+          : [
+              'المادة (193) من نظام المرافعات الشرعية (النقض أمام المحكمة العليا)',
+              'المادة (200) من نظام المرافعات الشرعية (التماس إعادة النظر)',
+            ],
+        suggestedAlternativeMemo: 'reconsideration_petition',
+        suggestedActionText:
+          'راجع تاريخ استلام صك الاستئناف للتحقق من إمكانية «طلب النقض أمام المحكمة العليا»، أو استخدم «التماس إعادة النظر» أو «طلب تصحيح/تفسير حكم» بحسب الغرض الفعلي.',
+      };
+    }
+
+    if (nature.isFinal) {
+      return {
+        level: 'mismatch',
+        title: 'تنبيه إجرائي: الحكم مكتسب القطعية أو متجاوز لمدة الاستئناف',
+        summary: `تُظهر بيانات الصك (${nature.natureLabel}) اكتسابه الصفة النهائية أو انقضاء مهلة الاستئناف، ما قد يعرض لائحة الاستئناف لعدم القبول شكلاً ما لم يثبت في ناجز أن المدة لا تزال سارية.`,
+        recommendedStatutes: nature.isCriminal
+          ? ['المادة (194) والمادة (204) من نظام الإجراءات الجزائية']
+          : ['المادة (187) والمادة (200) من نظام المرافعات الشرعية'],
+        suggestedAlternativeMemo: 'reconsideration_petition',
+        suggestedActionText:
+          'تحقق من تاريخ التبليغ الفعلي في ناجز، وإذا تأكد فوات المدة فانتقل إلى «التماس إعادة النظر» أو «طلب تصحيح/تفسير حكم» عند وجود خطأ مادي أو غموض.',
+      };
+    }
+
+    return {
+      level: 'compatible',
+      title: 'ملاءمة الإجراء والنظام: لائحة الاستئناف متوافقة مع طبيعة الحكم الابتدائي',
+      summary: `تمت مواءمة السند النظامي للائحة الاستئناف مع طبيعة الصك (${nature.natureLabel}) مع مراعاة التحقق من تاريخ الاستلام الفعلي في ناجز.`,
+      recommendedStatutes: nature.isCriminal
+        ? ['المادة (194) من نظام الإجراءات الجزائية', 'نظام الإجراءات الجزائية ولائحته التنفيذية']
+        : nature.isCommercial
+        ? ['المادة (79) من نظام المحاكم التجارية', 'المادة (187) من نظام المرافعات الشرعية']
+        : ['المادة (187) من نظام المرافعات الشرعية', 'نظام الإثبات'],
+      suggestedActionText:
+        'تأكد من تقديم اللائحة خلال المدة النظامية (30 يوماً للحكم العادي أو 10 أيام للمستعجل) من اليوم التالي لتسليم نسخة الحكم.',
+    };
+  }
+
+  if (memoTypeId === 'correction_interpretation_request') {
+    if (nature.isCriminal) {
+      return {
+        level: 'review_needed',
+        title: 'مراجعة نظامية وإجرائية مطلوبة: الصك ذو طبيعة جزائية',
+        summary: `طبيعة الصك المرصودة هي (${nature.natureLabel}). يُنبّه نظاماً إلى أن المواد (171 - 173) من نظام المرافعات الشرعية لا تُطبّق تلقائياً بمعزل عن النظام الجزائي، بل تُستحضر بصفتها نصوصاً تكميلية عبر المادة (218) من نظام الإجراءات الجزائية وبما لا يتعارض مع طبيعة الدعوى الجزائية. كما يقتصر طلب التصحيح أو التفسير على الأخطاء المادية البحتة أو تفسير غموض المنطوق دون المساس بموضوع الحكم، في حين أن حساب مدد التوقيف وتنفيذ السجن والمنع من السفر قد يتطلب أيضاً مراجعة دائرة التنفيذ الجزائي أو إدارة السجون.`,
+        recommendedStatutes: [
+          'المادة (218) من نظام الإجراءات الجزائية (الإحالة التكميلية لأحكام نظام المرافعات الشرعية)',
+          'المواد (171 و172 و173) من نظام المرافعات الشرعية (تكميلياً للتصحيح والتفسير)',
+          'أحكام التنفيذ الجزائي واحتساب مدد الإيقاف في نظام الإجراءات الجزائية ولائحته التنفيذية',
+        ],
+        suggestedActionText:
+          'تحقق مع محامٍ مختص من كون المطلب يتعلق بغموض حقيقي في المنطوق أو خطأ مادي كتابي/حسابي يُرفع للدائرة مصدرة الحكم (الاستئناف أو الابتدائية حسب موضع اللبس)، وليس اعتراضاً موضوعياً يستوجب النقض أو الالتماس أو مراجعة جهة التنفيذ الجزائي.',
+      };
+    }
+
+    if (nature.isAppellate) {
+      return {
+        level: 'review_needed',
+        title: 'ملاحظة إجرائية: تحديد الدائرة المختصة بطلب التصحيح أو التفسير في الصك الاستئنافي',
+        summary: `الصك صادر عن محكمة الاستئناف (${nature.natureLabel}). يجب التحقق مما إذا كان الخطأ المادي أو الغموض وارداً في منطوق حكم الاستئناف (فيُرفع الطلب لدائرة الاستئناف) أم في بند لم يمسه الاستئناف من الحكم الابتدائي، مع تقيّد الطلب بعدم المساس بجوهر الحكم.`,
+        recommendedStatutes: [
+          ...baseStatutes,
+          'المواد (171 - 173) من نظام المرافعات الشرعية',
+        ],
+        suggestedActionText:
+          'وجّه الطلب للدائرة التي صدر عنها الموضع محل اللبس أو الخطأ الحسابي، وأرفق مقارنة واضحة بين الحكم الابتدائي وحكم الاستئناف عند الحاجة.',
+      };
+    }
+
+    return {
+      level: 'compatible',
+      title: 'ملاءمة الإجراء والنظام: طلب التصحيح أو التفسير ملائم لطبيعة الصك',
+      summary: `يتوافق الإجراء مع طبيعة الصك (${nature.natureLabel}) متى انحصر الطلب في تصحيح خطأ مادي كتابي/حسابي بحت أو تفسير غموض وقع في منطوق الحكم دون إعادة نظر الموضوع.`,
+      recommendedStatutes: [
+        ...baseStatutes,
+        'المواد (171 - 173) من نظام المرافعات الشرعية',
+      ],
+      suggestedActionText:
+        'حدد موضع الخطأ أو الغموض بدقة من واقع المنطوق وتجنّب إدراج مطاعن موضوعية محلها الاستئناف أو الالتماس.',
+    };
+  }
+
+  if (memoTypeId === 'reconsideration_petition') {
+    if (ctx?.isJudgmentDeed && !nature.isFinal && !nature.isAppellate) {
+      return {
+        level: 'review_needed',
+        title: 'تنبيه إجرائي: الحكم ابتدائي ولم يثبت اكتسابه القطعية بعد',
+        summary: `التماس إعادة النظر يرد على الأحكام النهائية فقط، بينما تُظهر المعطيات الحالية (${nature.natureLabel}) أن الحكم قد يكون لا يزال قابلاً للاستئناف خلال المدة النظامية.`,
+        recommendedStatutes: nature.isCriminal
+          ? ['المادة (194) من نظام الإجراءات الجزائية (الاستئناف)', 'المادة (204) من نظام الإجراءات الجزائية (الالتماس بعد النهائية)']
+          : ['المادة (187) من نظام المرافعات الشرعية (الاستئناف)', 'المادة (200) من نظام المرافعات الشرعية (الالتماس بعد النهائية)'],
+        suggestedAlternativeMemo: 'appeal_brief',
+        suggestedActionText:
+          'تحقق أولاً من مهلة الاستئناف في ناجز؛ فإن كانت لا تزال سارية فاستخدم «لائحة استئناف» لأنها أوسع نطاقاً من التماس إعادة النظر.',
+      };
+    }
+
+    if (nature.isCriminal) {
+      return {
+        level: 'review_needed',
+        title: 'ملاءمة نظامية: يجب استناد التماس إعادة النظر الجزائي إلى المادة (204) إجراءات جزائية',
+        summary: `نظراً للطبيعة الجزائية للصك (${nature.natureLabel})، يخضع التماس إعادة النظر للحالات الحصرية في المادة (204) من نظام الإجراءات الجزائية (وليست المادة 200 من نظام المرافعات الشرعية وحدها)، ويلزم إرفاق البينة الموثقة على السبب وتاريخ العلم به.`,
+        recommendedStatutes: [
+          'المادة (204) والمادة (205) من نظام الإجراءات الجزائية',
+          'المادة (218) من نظام الإجراءات الجزائية (فيما لا يتعارض مع طبيعة الدعوى الجزائية)',
+        ],
+        suggestedActionText:
+          'أثبت قيام إحدى الحالات الحصرية في المادة (204) إجراءات جزائية بمستندات قاطعة، أو راجع بديل «طلب تصحيح/تفسير حكم» إذا كان الإشكال محصوراً في لبس المنطوق أو الحساب.',
+      };
+    }
+
+    return {
+      level: 'compatible',
+      title: 'ملاءمة الإجراء والنظام: التماس إعادة النظر متوافق مع كون الحكم نهائياً',
+      summary: `يتوافق المسار مع الصك النهائي (${nature.natureLabel}) شريطة توافر أحد الأسباب الحصرية وتقديم الطلب خلال (30) يوماً من تاريخ العلم الفعلي بالسبب.`,
+      recommendedStatutes: nature.isCommercial
+        ? ['المادة (86) من نظام المحاكم التجارية', 'المادتان (200 - 201) من نظام المرافعات الشرعية']
+        : ['المادتان (200 - 201) من نظام المرافعات الشرعية'],
+      suggestedActionText:
+        'أرفق ما يثبت تاريخ العلم بالسبب الحصري والمستندات المؤيدة له لضمان القبول الشكلي.',
+    };
+  }
+
+  if (memoTypeId === 'defense_reply' || memoTypeId === 'incidental_requests_defense') {
+    if (nature.isFinal || nature.isAppellate || nature.isSupreme) {
+      return {
+        level: 'mismatch',
+        title: 'تنبيه إجرائي: هذا القالب للخصومة الجارية ولا يناسب صكاً نهائياً أو استئنافياً',
+        summary: `الصك المرفق ذو طبيعة (${nature.natureLabel}). تُقدّم مذكرات الرد والدفاع والطلبات العارضة قبل إقفال باب المرافعة أمام الدائرة ناظرة الدعوى، ولا تصلح للطعن على حكم نهائي أو استئنافي.`,
+        recommendedStatutes: nature.isCriminal
+          ? ['المادة (198) والمادة (204) من نظام الإجراءات الجزائية']
+          : ['المادة (193) والمادة (200) والمواد (171 - 173) من نظام المرافعات الشرعية'],
+        suggestedAlternativeMemo: 'reconsideration_petition',
+        suggestedActionText:
+          'اختر «التماس إعادة نظر» عند توافر سببه النظامي، أو «طلب تصحيح أو تفسير حكم» إذا كان المقصود إزالة غموض أو خطأ حسابي في المنطوق.',
+      };
+    }
+
+    if (memoTypeId === 'incidental_requests_defense' && nature.isCriminal) {
+      return {
+        level: 'review_needed',
+        title: 'تنبيه نظامي: المواد (82 - 85 مرافعات) للطلبات العارضة لا تنطبق تلقائياً على القضايا الجزائية',
+        summary: `الصك ذو طبيعة (${nature.natureLabel}). تُنظّم الطلبات والدفوع في الدعاوى الجزائية وفق نظام الإجراءات الجزائية (الدعوى العامة والحق الخاص)، ولذا يلزم تكييف الطلبات وفق النظام الجزائي بدلاً من الاقتصار على مواد الطلبات العارضة الحقوقية.`,
+        recommendedStatutes: baseStatutes,
+        suggestedAlternativeMemo: 'defense_reply',
+        suggestedActionText:
+          'إذا كان القصد تقديم دفاع أو طلبات في الدعوى الجزائية المنظورة، فاستخدم «مذكرة رد / دفاع» مع ضبط السند وفق نظام الإجراءات الجزائية.',
+      };
+    }
+
+    if (ctx?.isJudgmentDeed && !nature.isFinal) {
+      return {
+        level: 'review_needed',
+        title: 'تنبيه إجرائي: المستند صك حكم صادر بالفعل — راجع ملاءمة «لائحة الاستئناف»',
+        summary: `بعد صدور الحكم الابتدائي (${nature.natureLabel}) يكون الطريق الأصلي لإبداء الدفوع والمطاعن هو «لائحة استئناف» ما لم تكن الدائرة قد أعادت فتح باب المرافعة.`,
+        recommendedStatutes: baseStatutes,
+        suggestedAlternativeMemo: 'appeal_brief',
+        suggestedActionText:
+          'إذا لم يُعد فتح باب المرافعة أمام الدائرة الابتدائية، فانتقل إلى قالب «لائحة استئناف».',
+      };
+    }
+
+    return {
+      level: 'compatible',
+      title: 'ملاءمة الإجراء والنظام: القالب متوافق مع المرحلة الإجرائية للدعوى',
+      summary: `يتوافق القالب مع طبيعة الملف (${nature.natureLabel}) على أن يُقدّم قبل إقفال باب المرافعة.`,
+      recommendedStatutes: baseStatutes,
+      suggestedActionText:
+        'دعّم الدفوع الشكلية والموضوعية بالمستندات المرفقة في ملف القضية دون الخروج عن وقائعها.',
+    };
+  }
+
+  // expert_report_comment
+  if (nature.isFinal || nature.isAppellate || nature.isSupreme) {
+    return {
+      level: 'mismatch',
+      title: 'تنبيه إجرائي: التعقيب على تقرير الخبرة يُقدّم أثناء المرافعة لا بعد الحكم النهائي',
+      summary: `الصك المرفق (${nature.natureLabel}) اكتسب الصفة النهائية أو صدر من الاستئناف، بينما يُقدّم التعقيب على تقرير الخبرة قبل قفل باب المرافعة.`,
+      recommendedStatutes: nature.isCriminal
+        ? ['المادة (204) من نظام الإجراءات الجزائية', 'المادة (218) إجراءات جزائية مع المواد (171 - 173) مرافعات']
+        : ['المادة (200) من نظام المرافعات الشرعية', 'المواد (171 - 173) من نظام المرافعات الشرعية'],
+      suggestedAlternativeMemo: 'reconsideration_petition',
+      suggestedActionText:
+        'إذا وُجد خطأ حسابي ظاهر في المنطوق فاتجه إلى «طلب تصحيح/تفسير حكم»، وإذا ظهر مستند قاطع أو تزوير فادرس «التماس إعادة النظر».',
+    };
+  }
+
+  if (!nature.hasExpertReport) {
+    return {
+      level: 'review_needed',
+      title: 'تنبيه: لم يرد ذكر صريح لتقرير خبرة في نص المستند المرفق',
+      summary:
+        'لم يرصد المحلل إشارة صريحة لتقرير خبير فني أو محاسبي في النص الحالي؛ يُرجى التأكد من وجود تقرير خبرة في ملف القضية وإدخال تفاصيله في خانة الملاحظات قبل الاعتماد.',
+      recommendedStatutes: ['نظام الإثبات (المواد 110 - 122 بشأن الخبرة)', ...baseStatutes],
+      suggestedAlternativeMemo: ctx?.isJudgmentDeed ? 'appeal_brief' : 'defense_reply',
+      suggestedActionText:
+        'أضف بيانات تقرير الخبرة من ملف القضية أو اختر «مذكرة رد / دفاع» أو «لائحة استئناف» إذا لم يكن في الدعوى تقرير خبرة.',
+    };
+  }
+
+  return {
+    level: 'compatible',
+    title: 'ملاءمة الإجراء والنظام: التعقيب على تقرير الخبرة متوافق مع معطيات الملف',
+    summary: `يوجد تقرير خبرة مذكور في المستند (${nature.natureLabel}) ويتوافق القالب مع أحكام الخبرة في نظام الإثبات.`,
+    recommendedStatutes: ['نظام الإثبات (المواد 110 - 122)', ...baseStatutes],
+    suggestedActionText:
+      'حدّد النقاط الفنية أو الحسابية التي أغفلها التقرير بدقة مع إرفاق المستندات المؤيدة.',
+  };
 }
 
 /**
@@ -153,11 +730,15 @@ export function buildMemoContextFromAnalysis(analysis: AnalysisResult): LegalMem
   const plaintiffParty =
     deed?.parties?.plaintiffs?.[0] ||
     deed?.parties?.publicProsecutor ||
-    safeParties.find((p) => String(p?.role || '').includes('مدعي') && !String(p?.role || '').includes('عليه'));
+    safeParties.find(
+      (p) => String(p?.role || '').includes('مدعي') && !String(p?.role || '').includes('عليه')
+    );
 
   const defendantParty =
     deed?.parties?.defendants?.[0] ||
-    safeParties.find((p) => String(p?.role || '').includes('مدعى عليه') || String(p?.role || '').includes('متهم'));
+    safeParties.find(
+      (p) => String(p?.role || '').includes('مدعى عليه') || String(p?.role || '').includes('متهم')
+    );
 
   const deadlineEval = isJudgmentDeed
     ? evaluateSaudiAppealDeadline({
@@ -190,7 +771,9 @@ export function buildMemoContextFromAnalysis(analysis: AnalysisResult): LegalMem
       [e.description, e.forensicReport, e.validityNotes].filter(Boolean).join(' — ')
     ) || []),
     evidenceEval?.confessionAssessment ? `تقييم الإقرار: ${evidenceEval.confessionAssessment}` : '',
-    evidenceEval?.digitalEvidenceAssessment ? `تقييم الدليل الرقمي: ${evidenceEval.digitalEvidenceAssessment}` : '',
+    evidenceEval?.digitalEvidenceAssessment
+      ? `تقييم الدليل الرقمي: ${evidenceEval.digitalEvidenceAssessment}`
+      : '',
     evidenceEval?.witnessAssessment ? `تقييم الشهادة: ${evidenceEval.witnessAssessment}` : '',
     evidenceEval?.officialDocumentsAssessment
       ? `تقييم المحررات والمستندات: ${evidenceEval.officialDocumentsAssessment}`
@@ -208,16 +791,26 @@ export function buildMemoContextFromAnalysis(analysis: AnalysisResult): LegalMem
     )
   );
 
+  const claimsOrCharges = cleanOrUndefined(
+    deed?.caseFacts?.claimSummary ||
+      analysis.chargesAndStatutes?.map((c) => `${c.charge} (${c.statute} - ${c.article})`).join('؛ ')
+  );
+
+  const courtStr = `${deed?.courtName || deedVerdict?.courtName || ''} ${deed?.circuitName || ''}`;
+  const finalityStr = `${deed?.verdict?.executability || deedVerdict?.legalStatus || ''} ${
+    deadlineEval?.statusDetail || ''
+  }`;
+
   return {
-    sourceLabel: isJudgmentDeed ? 'نتيجة تحليل صك الحكم القضائي' : 'نتيجة تحليل محضر الضبط / أوراق القضية',
+    sourceLabel: isJudgmentDeed
+      ? 'نتيجة تحليل صك الحكم القضائي'
+      : 'نتيجة تحليل محضر الضبط / أوراق القضية',
     caseNumber: cleanOrUndefined(deed?.originalCaseNumber || analysis.caseNumber),
     deedNumber: cleanOrUndefined(deed?.deedNumber),
     courtName: cleanOrUndefined(deed?.courtName || deedVerdict?.courtName || analysis.jurisdiction),
     circuitName: cleanOrUndefined(deed?.circuitName || deed?.circuitType),
     caseClassification: cleanOrUndefined(
-      deed?.circuitType ||
-        deed?.legalQualification?.disputeNature ||
-        analysis.jurisdiction
+      deed?.circuitType || deed?.legalQualification?.disputeNature || analysis.jurisdiction
     ),
     hijriDate: cleanOrUndefined(deed?.deedDate || analysis.caseDate),
     gregorianDate: cleanOrUndefined(deed?.deedDateGregorian || analysis.caseDateGregorian),
@@ -225,23 +818,21 @@ export function buildMemoContextFromAnalysis(analysis: AnalysisResult): LegalMem
     plaintiff: cleanOrUndefined(plaintiffParty?.name),
     defendant: cleanOrUndefined(defendantParty?.name),
     defendantId: cleanOrUndefined(defendantParty?.idNumber),
+    claimsOrCharges,
     verbatimFacts: cleanOrUndefined(
       [deed?.caseFacts?.claimSummary, deed?.caseFacts?.responseSummary]
         .filter((v) => Boolean(cleanOrUndefined(v)))
         .join('\n') || analysis.caseSummary
     ),
     verbatimVerdict: cleanOrUndefined(deed?.verdict?.pronouncedText || deedVerdict?.verdictText),
+    finalityAndEnforcementStatus: cleanOrUndefined(finalityStr),
     reasoningSummary: cleanOrUndefined(
-      reasoningText
-        ? `- ${reasoningText}`
-        : deedVerdict?.judicialGrounds?.join('\n- ')
+      reasoningText ? `- ${reasoningText}` : deedVerdict?.judicialGrounds?.join('\n- ')
     ),
     reasoningDefects: (deed?.reasoningAndGrounds?.reasoningDefects || []).filter((d) =>
       Boolean(cleanOrUndefined(d))
     ),
-    expertReportDetails: cleanOrUndefined(
-      deed?.reasoningAudit?.expertReportAssessment
-    ),
+    expertReportDetails: cleanOrUndefined(deed?.reasoningAudit?.expertReportAssessment),
     evidenceList,
     explicitStatutesInDocument: explicitStatutes,
     formalDefensesFromAnalysis: (analysis.defenseStrategy?.formalDefenses || []).map((d) => ({
@@ -249,15 +840,20 @@ export function buildMemoContextFromAnalysis(analysis: AnalysisResult): LegalMem
       legalGround: d.legalGround,
       practicalApplication: d.practicalApplication,
     })),
-    substantiveDefensesFromAnalysis: (analysis.defenseStrategy?.substantiveDefenses || []).map((d) => ({
-      defense: d.defense,
-      legalGround: d.legalGround,
-      practicalApplication: d.practicalApplication,
-    })),
+    substantiveDefensesFromAnalysis: (analysis.defenseStrategy?.substantiveDefenses || []).map(
+      (d) => ({
+        defense: d.defense,
+        legalGround: d.legalGround,
+        practicalApplication: d.practicalApplication,
+      })
+    ),
     proceduralViolations: (analysis.proceduralLegality?.proceduralViolations || []).map(
       (v) => `${v.violation} (${v.articleReference})`
     ),
     isJudgmentDeed,
+    isAppellateDeed: /محكمة\s+الاستئناف|استئنافية|دائرة\s+الاستئناف/u.test(courtStr),
+    isSupremeCourtDeed: /المحكمة\s+العليا/u.test(courtStr),
+    hasEnforceableFormula: /الصيغة\s+التنفيذية|واجب\s+النفاذ|سند\s+تنفيذي/u.test(finalityStr),
     isFinalOrDeadlineExceeded: Boolean(
       deadlineEval?.isDeadlineExceeded ||
         deadlineEval?.isFinalByText ||
@@ -300,6 +896,17 @@ export function buildMemoContextFromDeedJson(
       deedJson?.ملاحظات_بعد_فوات_المدة?.isTriggered
   );
 
+  const courtIdentityOnly = `${c.المحكمة || ''} ${c.الدائرة || ''}`;
+  const courtCombined = `${courtIdentityOnly} ${deedJson?.اسباب_الاستئناف_واثره || ''}`;
+  const enforcementCombined = [
+    deedJson?.حالة_الصيغة_التنفيذية,
+    deedJson?.الصفة_النهائية,
+    standing?.ملخص_الموقف,
+  ]
+    .map((v) => cleanOrUndefined(v))
+    .filter(Boolean)
+    .join(' — ');
+
   return {
     sourceLabel: 'نتيجة تحليل صك الحكم',
     userPartyRole: resolvedRole,
@@ -314,7 +921,19 @@ export function buildMemoContextFromDeedJson(
     plaintiff: cleanOrUndefined(p.المدعي),
     defendant: cleanOrUndefined(p.المدعى_عليه),
     defendantId: cleanOrUndefined(p.رقم_هوية_المدعى_عليه),
+    claimsOrCharges: cleanOrUndefined(
+      deedJson?.التهمة_والمادة_النظامية || char?.الاساس_الشرعي_والنظامي
+    ),
     verbatimFacts: cleanOrUndefined(deedJson?.الوقائع),
+    firstInstanceJudgment: cleanOrUndefined(deedJson?.ملخص_الحكم_الابتدائي),
+    appealReasonsAndEffect: cleanOrUndefined(
+      deedJson?.اسباب_الاستئناف_واثره || deedJson?.الاستئناف_والنقض
+    ),
+    finalityAndEnforcementStatus: cleanOrUndefined(enforcementCombined),
+    penaltiesSummary: buildPenaltiesSummaryFromObject(deedJson?.العقوبات),
+    ambiguityPoints: Array.isArray(deedJson?.نقاط_الغموض_والتباين)
+      ? deedJson.نقاط_الغموض_والتباين.filter((v: string) => Boolean(cleanOrUndefined(v)))
+      : [],
     verbatimVerdict: cleanOrUndefined(deedJson?.منطوق_الحكم_حرفيا),
     reasoningSummary: cleanOrUndefined(
       [
@@ -337,6 +956,14 @@ export function buildMemoContextFromDeedJson(
       ? [deedJson.التهمة_والمادة_النظامية]
       : [],
     isJudgmentDeed: true,
+    isAppellateDeed:
+      /محكمة\s+الاستئناف|الدائرة\s+الاستئنافية|دائرة\s+الاستئناف/u.test(courtCombined) ||
+      Boolean(cleanOrUndefined(deedJson?.ملخص_الحكم_الابتدائي)),
+    isSupremeCourtDeed:
+      Boolean(dl?.isSupremeCourtFinal) || /المحكمة\s+العليا/u.test(courtIdentityOnly),
+    hasEnforceableFormula: /الصيغة\s+التنفيذية|واجب\s+النفاذ|النفاذ\s+المعجل|سند\s+تنفيذي/u.test(
+      enforcementCombined
+    ),
     isFinalOrDeadlineExceeded: isFinalOrExceeded,
     isUrgent: Boolean(dl?.isUrgent),
     appealDaysAllowed:
@@ -349,8 +976,12 @@ export function buildMemoContextFromDeedJson(
         : 30,
     daysElapsed: typeof dl?.daysElapsed === 'number' ? dl.daysElapsed : null,
     daysRemaining: typeof dl?.daysRemaining === 'number' ? dl.daysRemaining : null,
-    deadlineStatusLabel: cleanOrUndefined(standing?.الحالة || dl?.statusLabel || deedJson?.هل_الحكم_نهائي),
-    deadlineStatusDetail: cleanOrUndefined(dl?.statusDetail || standing?.ملخص_الموقف || deedJson?.الصفة_النهائية),
+    deadlineStatusLabel: cleanOrUndefined(
+      standing?.الحالة || dl?.statusLabel || deedJson?.هل_الحكم_نهائي
+    ),
+    deadlineStatusDetail: cleanOrUndefined(
+      dl?.statusDetail || standing?.ملخص_الموقف || deedJson?.الصفة_النهائية
+    ),
   };
 }
 
@@ -359,8 +990,9 @@ export function buildMemoContextFromDeedJson(
  */
 export function getRecommendedMemoType(ctx: LegalMemoContext | null): LegalMemoCategoryId {
   if (!ctx) return 'defense_reply';
+  const nature = detectDeedNature(ctx);
   if (ctx.isJudgmentDeed) {
-    if (ctx.isFinalOrDeadlineExceeded) {
+    if (nature.isFinal || nature.isAppellate || nature.isSupreme) {
       return 'reconsideration_petition';
     }
     return 'appeal_brief';
@@ -368,25 +1000,34 @@ export function getRecommendedMemoType(ctx: LegalMemoContext | null): LegalMemoC
   return 'defense_reply';
 }
 
-export function buildStandardPostDeadlineAlternatives(): LegalMemoAlternativePath[] {
+export function buildStandardPostDeadlineAlternatives(isCriminal = false): LegalMemoAlternativePath[] {
   return [
     {
       title: 'طلب النقض أمام المحكمة العليا',
-      statutoryBasis: 'المادة (193) من نظام المرافعات الشرعية / المادة (198) من نظام الإجراءات الجزائية',
+      statutoryBasis: isCriminal
+        ? 'المادة (198) من نظام الإجراءات الجزائية'
+        : 'المادة (193) من نظام المرافعات الشرعية / نظام المحاكم التجارية',
       guidance:
         'يُدرس في حال كان الحكم صادراً من محكمة الاستئناف ولم تنقضِ مهلة النقض (30 يوماً أو 10 أيام للمستعجل)، وكان محل الطعن مخالفة أحكام الشريعة أو النظام أو عدم الاختصاص أو الخطأ في تكييف الواقعة.',
     },
     {
       title: 'طلب تصحيح أو تفسير الحكم',
-      statutoryBasis: 'المواد (171 - 173) من نظام المرافعات الشرعية',
+      statutoryBasis: isCriminal
+        ? 'المادة (218) من نظام الإجراءات الجزائية المقروءة مع المواد (171 - 173) من نظام المرافعات الشرعية'
+        : 'المواد (171 - 173) من نظام المرافعات الشرعية',
       guidance:
-        'يُقدم للدائرة مصدرة الحكم إذا كان الإشكال يتعلق بخطأ مادي كتابي أو حسابي ظاهر في الصك (م 171) أو بغموض ولبس في منطوق الحكم يستلزم التفسير (م 172).',
+        'يُقدم للدائرة مصدرة الحكم إذا كان الإشكال يتعلق بخطأ مادي كتابي أو حسابي ظاهر في الصك (م 171) أو بغموض ولبس في منطوق الحكم يستلزم التفسير (م 172) دون المساس بأصل القضاء.',
     },
     {
-      title: 'المعالجة التنفيذية والصلح (محكمة التنفيذ / منصة تراضي)',
-      statutoryBasis: 'نظام التنفيذ ولائحته التنفيذية (المادة 46) ومنصة تراضي',
-      guidance:
-        'عند اكتساب الحكم القطعية وصيرورته سنداً تنفيذياً، يُنصح بدراسة طلب مهلة أو تقسيط أو إبرام صلح تنفيذي موثق عبر منصة تراضي لتفادي إجراءات الإيقاف والحجز.',
+      title: isCriminal
+        ? 'مراجعة دائرة التنفيذ الجزائي وإجراءات التنفيذ / العفو'
+        : 'المعالجة التنفيذية والصلح (محكمة التنفيذ / منصة تراضي)',
+      statutoryBasis: isCriminal
+        ? 'نظام الإجراءات الجزائية ولائحته التنفيذية وضوابط التنفيذ الجزائي'
+        : 'نظام التنفيذ ولائحته التنفيذية (المادة 46) ومنصة تراضي',
+      guidance: isCriminal
+        ? 'عند اكتساب الحكم الجزائي الصفة النهائية، تُراجع دائرة التنفيذ الجزائي أو إدارة السجون للتحقق من احتساب مدد التوقيف السابقة، وتاريخ بدء العقوبات التبعية، أو دراسة شمول الحالة بضوابط العفو أو البدائل التنفيذية النظامية.'
+        : 'عند اكتساب الحكم القطعية وصيرورته سنداً تنفيذياً، يُنصح بدراسة طلب مهلة أو تقسيط أو إبرام صلح تنفيذي موثق عبر منصة تراضي لتفادي إجراءات الإيقاف والحجز.',
     },
     {
       title: 'دعوى مستقلة عند نشوء حق أو ضرر جديد',
@@ -407,14 +1048,39 @@ export function extractMissingFieldsChecklist(ctx: LegalMemoContext | null, draf
   if (!ctx?.plaintiff) missing.push('اسم المدعي وصفته');
   if (!ctx?.defendant) missing.push('اسم المدعى عليه وهويته');
   if (draftText.includes(MEMO_MISSING_PLACEHOLDER) && missing.length === 0) {
-    missing.push('استكمال الحقول المشار إليها بعبارة [غير مذكور في المستند - يُستكمل من ملف القضية]');
+    missing.push('استكمال البيانات المشار إليها للتحقق من ملف القضية قبل التقديم الرسمي');
   }
   return missing;
 }
 
+function buildComprehensiveDeedSummaryBlock(ctx: LegalMemoContext | null): string {
+  const lines: string[] = [];
+  if (cleanOrUndefined(ctx?.claimsOrCharges)) {
+    lines.push(`- التهمة أو المطالبة والأساس النظامي المذكور في الصك: ${ctx!.claimsOrCharges}`);
+  }
+  if (cleanOrUndefined(ctx?.firstInstanceJudgment)) {
+    lines.push(`- ملخص الحكم الابتدائي المذكور في الصك: ${ctx!.firstInstanceJudgment}`);
+  }
+  if (cleanOrUndefined(ctx?.appealReasonsAndEffect)) {
+    lines.push(`- أسباب الاستئناف وأثره على الحكم الابتدائي: ${ctx!.appealReasonsAndEffect}`);
+  }
+  if (cleanOrUndefined(ctx?.penaltiesSummary)) {
+    lines.push(`- العقوبات أو المبالغ والالتزامات المحكوم بها: ${ctx!.penaltiesSummary}`);
+  }
+  if (cleanOrUndefined(ctx?.finalityAndEnforcementStatus)) {
+    lines.push(`- حالة النهائية والصيغة التنفيذية: ${ctx!.finalityAndEnforcementStatus}`);
+  }
+  return lines.join('\n');
+}
+
+function buildSuitabilityHeaderNotice(suitability: ProcedureSuitabilityAlert): string {
+  if (suitability.level === 'compatible') return '';
+  return `[تنبيه ملاءمة الإجراء والنظام — يُراجع قبل التقديم]:\n- ${suitability.title}\n- التوضيح النظامي: ${suitability.summary}\n- الإجراء الموصى بمراجعته: ${suitability.suggestedActionText}\n\n`;
+}
+
 /**
- * Deterministic Zero-Hallucination fallback generator used only if the Gemini API is unreachable.
- * Strictly avoids fabricating facts, dates, amounts, names, or unverified statute articles.
+ * Deterministic Zero-Hallucination fallback generator used when Gemini API is unreachable
+ * or as structured legal baseline. Strictly avoids fabricating facts, dates, amounts, or names.
  */
 export function generateZeroHallucinationFallbackMemo(params: {
   memoTypeId: LegalMemoCategoryId;
@@ -438,6 +1104,13 @@ export function generateZeroHallucinationFallbackMemo(params: {
   const resolvedPartyRole: UserPartyRole =
     userPartyRole || context?.userPartyRole || 'unspecified';
   const meta = LEGAL_MEMO_OPTIONS.find((m) => m.id === memoTypeId) || LEGAL_MEMO_OPTIONS[0];
+  const nature = detectDeedNature(context);
+  const suitability = evaluateProcedureAndStatuteSuitability(memoTypeId, context);
+  const detectedAmbiguities = extractStructuredAmbiguitiesForMemo(context, userNotes);
+  const suitabilityNoticeBlock = buildSuitabilityHeaderNotice(suitability);
+  const comprehensiveSummaryBlock = buildComprehensiveDeedSummaryBlock(context);
+  const statutoryBasisLine = suitability.recommendedStatutes.join('؛ ');
+
   const roleLabel =
     cleanOrUndefined(clientRole) || getDefaultClientRoleForParty(memoTypeId, resolvedPartyRole);
   const court = valueOrPlaceholder(context?.courtName);
@@ -456,19 +1129,19 @@ export function generateZeroHallucinationFallbackMemo(params: {
   const statutesLine =
     context?.explicitStatutesInDocument && context.explicitStatutesInDocument.length > 0
       ? context.explicitStatutesInDocument.join('، ')
-      : MEMO_MISSING_PLACEHOLDER;
+      : 'لم تُذكر أرقام مواد نظامية صريحة في النص المتاح (تُستكمل من ملف القضية عند الحاجة)';
 
   const evidenceSection =
     context?.evidenceList && context.evidenceList.length > 0
       ? context.evidenceList.map((e, i) => `${i + 1}. ${e}`).join('\n')
-      : `- ${MEMO_MISSING_PLACEHOLDER}`;
+      : `- لم ترد قائمة أدلة مفصّلة في النص المتاح — تُراجع محاضر الجلسات وملف القضية.`;
 
   const formalSection =
     context?.formalDefensesFromAnalysis && context.formalDefensesFromAnalysis.length > 0
       ? context.formalDefensesFromAnalysis
           .map((d, i) => `${i + 1}. ${d.defense} (السند: ${d.legalGround})`)
           .join('\n')
-      : `1. مراجعة الجوانب الشكلية والاختصاص والصفة والمواعيد الإجرائية وفق الثابت في ملف القضية (${MEMO_MISSING_PLACEHOLDER}).`;
+      : `1. مراجعة الجوانب الشكلية والاختصاص والصفة والمواعيد الإجرائية وفق (${statutoryBasisLine}) وبحسب الثابت في ملف القضية.`;
 
   const substantiveSection =
     context?.substantiveDefensesFromAnalysis && context.substantiveDefensesFromAnalysis.length > 0
@@ -477,7 +1150,7 @@ export function generateZeroHallucinationFallbackMemo(params: {
           .join('\n')
       : context?.reasoningDefects && context.reasoningDefects.length > 0
       ? context.reasoningDefects.map((d, i) => `${i + 1}. ${d}`).join('\n')
-      : `1. تفنيد وقائع الدعوى وأدلتها وفق الثابت حرفياً في المستند المرفق (${MEMO_MISSING_PLACEHOLDER}).`;
+      : `1. مناقشة وقائع المستند ومطابقتها للأدلة والأسانيد الثابتة في ملف القضية دون الخروج عن النص المرفق.`;
 
   const userExtra = cleanOrUndefined(userNotes)
     ? `\nملاحظات وطلبات إضافية من مقدم المذكرة:\n${userNotes?.trim()}\n`
@@ -493,14 +1166,15 @@ export function generateZeroHallucinationFallbackMemo(params: {
     const isPlaintiff = resolvedPartyRole === 'plaintiff';
     const primaryRequest = isPlaintiff
       ? '1. أصلياً: قبول ما ورد في هذه المذكرة من ردود وأسانيد والحكم بإجابة المدّعي إلى طلباته الثابتة في أوراق الدعوى وفق الوجه الشرعي والنظامي.'
-      : '1. أصلياً: قبول الدفوع الشكلية والموضوعية المبيّنة أعلاه والحكم بما يقتضيه الوجه الشرعي والنظامي برد الدعوى أو صرف النظر عنها وفق الثابت في الأوراق.';
+      : '1. أصلياً: قبول الدفوع الشكلية والموضوعية المبيّنة أعلاه والحكم بما يقتضيه الوجه الشرعي والنظامي وفق الثابت في الأوراق.';
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
+${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
 الموضوع: ${isPlaintiff ? 'مذكرة رد وتعقيب من المدّعي' : 'مذكرة رد ودفاع'}
 في القضية المقيدة برقم: (${caseNo}) وتاريخ: (${hijriDate})
+طبيعة الملف: ${nature.natureLabel}
 المقامة من المدعي: ${plaintiff}
 ضد المدعى عليه: ${defendant}
 مقدمة من: ${roleLabel}
@@ -508,16 +1182,17 @@ export function generateZeroHallucinationFallbackMemo(params: {
 أصحاب الفضيلة،
 تقديراً لمقام القضاء وحرصاً على إيضاح الحقيقة وفق الثابت في أوراق الدعوى دون زيادة أو تحريف، نتقدم لفضيلتكم بهذه المذكرة على النحو الآتي:
 
-أولاً: ملخص الوقائع كما وردت في المستند حرفياً:
+أولاً: ملخص الوقائع والعناصر الجوهرية كما وردت في المستند:
 ${facts}
+${comprehensiveSummaryBlock ? `\nعناصر إضافية مستخلصة من المستند:\n${comprehensiveSummaryBlock}` : ''}
 
-ثانياً: الدفوع الشكلية:
+ثانياً: الدفوع الشكلية (وفق ${statutoryBasisLine}):
 ${formalSection}
 
 ثالثاً: الدفوع الموضوعية والأسانيد المرتبطة بوقائع الدعوى والأدلة:
 ${substantiveSection}
 
-الموقف من الأدلة وتقرير الخبرة المذكورة في المستند:
+الموقف من الأدلة وتقرير الخبرة والمواد المذكورة في المستند:
 - الأدلة والمستندات الواردة في النص:
 ${evidenceSection}
 - ما ورد بشأن تقرير الخبرة: ${expert}
@@ -537,22 +1212,25 @@ ${primaryRequest}
 ${MEMO_MANDATORY_DISCLAIMER}`;
   } else if (memoTypeId === 'appeal_brief') {
     const allowedDays = context?.appealDaysAllowed || (context?.isUrgent ? 10 : 30);
-    deadlineAlert = context?.isFinalOrDeadlineExceeded
-      ? `تنبيه نظامي هام: تشير بيانات الصك إلى تجاوز مدة الاعتراض النظامية (${allowedDays} يوماً) أو اكتساب الحكم القطعية. يُرجى التحقق الفوري من تاريخ استلام الصك عبر منصة ناجز، وفي حال انقضاء المدة يُدرس مسار «التماس إعادة النظر» أو البدائل النظامية الأخرى.`
-      : `تنبيه بالتحقق من المدة النظامية: مدة الاعتراض بطلب الاستئناف هي (${allowedDays}) يوماً تبدأ من اليوم التالي لتسليم نسخة صك الحكم عبر منصة ناجز. يجب التحقق بدقة من تاريخ الاستلام الفعلي والأيام المتبقية قبل الرفع الرسمي.`;
+    deadlineAlert =
+      nature.isAppellate || nature.isSupreme
+        ? `تنبيه نظامي حرج: الصك صادر عن ${nature.isSupreme ? 'المحكمة العليا' : 'محكمة الاستئناف'} ولا يُطعن فيه بلائحة استئناف جديدة؛ راجع بدلاً من ذلك مسار النقض أمام المحكمة العليا (${nature.isCriminal ? 'المادة 198 إجراءات جزائية' : 'المادة 193 مرافعات شرعية'}) أو التماس إعادة النظر أو طلب التصحيح/التفسير.`
+        : context?.isFinalOrDeadlineExceeded
+        ? `تنبيه نظامي هام: تشير بيانات الصك إلى تجاوز مدة الاعتراض النظامية (${allowedDays} يوماً) أو اكتساب الحكم القطعية. يُرجى التحقق الفوري من تاريخ استلام الصك عبر منصة ناجز، وفي حال انقضاء المدة يُدرس مسار «التماس إعادة النظر» أو البدائل النظامية الأخرى.`
+        : `تنبيه بالتحقق من المدة النظامية: مدة الاعتراض بطلب الاستئناف هي (${allowedDays}) يوماً تبدأ من اليوم التالي لتسليم نسخة صك الحكم عبر منصة ناجز (${statutoryBasisLine}). يجب التحقق بدقة من تاريخ الاستلام الفعلي والأيام المتبقية قبل الرفع الرسمي.`;
 
     const defectsList =
       context?.reasoningDefects && context.reasoningDefects.length > 0
         ? context.reasoningDefects.map((d, i) => `${i + 1}. ${d}`).join('\n')
-        : `1. مراجعة مواضع القصور في التسبيب أو إغفال الدفوع الجوهرية في حيثيات الصك (${MEMO_MISSING_PLACEHOLDER}).`;
+        : `1. مراجعة مواضع القصور في التسبيب أو إغفال الدفوع الجوهرية في حيثيات الصك بمراجعة أصل ملف القضية.`;
 
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء محكمة الاستئناف الموقرة — الدائرة الاستئنافية المختصة — سلمهم الله
+${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء محكمة الاستئناف الموقرة — الدائرة الاستئنافية المختصة — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
 الموضوع: لائحة اعتراضية بطلب الاستئناف على صك الحكم رقم (${deedNo})
-الصادر من: ${court} — ${circuit}
+الصادر من: ${court} — ${circuit} (${nature.natureLabel})
 في القضية رقم: (${caseNo}) وتاريخ الصك: (${hijriDate})
 تاريخ استلام نسخة الحكم: (${receiptDate})
 المستأنِف: ${roleLabel} (${petitionerName})
@@ -561,22 +1239,23 @@ ${MEMO_MANDATORY_DISCLAIMER}`;
 [تنبيه نظامي بشأن المدة]: ${deadlineAlert}
 
 أولاً: من حيث الشكل (القبول الشكلي):
-صدر صك الحكم محل الاعتراض برقم (${deedNo}) وتاريخ (${hijriDate})، وجرى استلام نسخته بتاريخ (${receiptDate}). ولما كان الاعتراض مقدماً خلال الميعاد النظامي المقرر (${allowedDays} يوماً وفق نظام المرافعات الشرعية / الإجراءات الجزائية)، فإننا نلتمس قبول الاستئناف شكلاً بعد التحقق من تاريخ التبليغ في بوابة ناجز.
+صدر صك الحكم محل الاعتراض برقم (${deedNo}) وتاريخ (${hijriDate})، وجرى استلام نسخته بتاريخ (${receiptDate}). ولما كان السند النظامي للاعتراض هو (${statutoryBasisLine}) بمدة نظامية قدرها (${allowedDays} يوماً)، فإننا نلتمس قبول الاعتراض شكلاً بعد التحقق من تاريخ التبليغ في بوابة ناجز.
 
 ثانياً: منطوق الحكم المعترض عليه (حرفياً كما ورد في الصك):
 "${verdict}"
+${comprehensiveSummaryBlock ? `\nبيانات مكملة مستخرجة من الصك:\n${comprehensiveSummaryBlock}` : ''}
 
 ثالثاً: ملخص الوقائع كما وردت في الصك:
 ${facts}
 
-رابعاً: أسباب الاستئناف ومواضع الاعتراض في التسبيب والحيثيات:
+رابعاً: أسباب الاعتراض ومواضع القصور في التسبيب والحيثيات:
 ${defectsList}
 - المواد النظامية المذكورة في الصك محل المراجعة: ${statutesLine}
 - ما ورد بشأن تقرير الخبرة والأدلة: ${expert}
 ${userExtra}
 خامساً: طلبات المستأنِف:
 بناءً على ما تقدم من أسباب ومطاعن، نلتمس من أصحاب الفضيلة الحكم بالآتي:
-1. قبول الاعتراض بطلب الاستئناف شكلاً لتقديمه ضمن الميعاد النظامي.
+1. قبول الاعتراض شكلاً لتقديمه ضمن الميعاد النظامي.
 2. وفي الموضوع: نقض وإلغاء الحكم المعترض عليه رقم (${deedNo})، والقضاء مجدداً بما يحقق العدالة وفق الثابت في الأوراق.
 3. احتياطياً: إعادة القضية إلى الدائرة الابتدائية لاستيفاء التحقيق والرد على الدفوع الجوهرية.
 
@@ -591,61 +1270,71 @@ ${MEMO_MANDATORY_DISCLAIMER}`;
     const userProvidedReason = cleanOrUndefined(reconsiderationReasonInput);
     const hasReason = Boolean(userProvidedReason);
     reconsiderationReasonFound = hasReason;
-    reconsiderationGroundCited = userProvidedReason || 'لم يظهر في نص المستند المرفق سبب صريح ومتحقق من الحالات الحصرية لالتماس إعادة النظر.';
+    reconsiderationGroundCited =
+      userProvidedReason ||
+      'لم يظهر في نص المستند المرفق سبب صريح ومتحقق من الحالات الحصرية لالتماس إعادة النظر.';
 
     const knowledgeDate = cleanOrUndefined(knowledgeDateInput) || MEMO_MISSING_PLACEHOLDER;
-    deadlineAlert =
-      'المدة النظامية لالتماس إعادة النظر هي (30) ثلاثون يوماً تبدأ من اليوم الذي يثبت فيه علم الملتمس بتوافر أحد الأسباب الحصرية المنصوص عليها في المادة (200) من نظام المرافعات الشرعية (أو المادة 204 من نظام الإجراءات الجزائية).';
+    const petitionStatute = nature.isCriminal
+      ? 'المادتين (204 و205) من نظام الإجراءات الجزائية'
+      : nature.isCommercial
+      ? 'المادة (86) من نظام المحاكم التجارية والمادتين (200 و201) من نظام المرافعات الشرعية'
+      : 'المادتين (200 و201) من نظام المرافعات الشرعية';
 
-    if (!hasReason) {
-      independentAdvisoryNotes = {
-        show: true,
-        title: 'ملاحظات استشارية مستقلة: عدم ظهور سبب صريح لالتماس إعادة النظر في المستند والبدائل النظامية المتاحة',
-        summary:
-          'لم يظهر في نص الصك أو المستند المرفق سبب واضح ومتحقق من الأسباب الحصرية لالتماس إعادة النظر (مثل غش الخصم، أو تزوير ورقة بُني عليها الحكم، أو العثور بعد الحكم على أوراق قاطعة تعذر إبرازها قبل الحكم، أو تناقض المنطوق، أو القضاء بما لم يطلبه الخصوم). وعليه تم إعداد هيكل الالتماس مع خانات واضحة للاستكمال، وتُعرض أدناه البدائل النظامية الأخرى لدراستها حسب واقع الملف:',
-        alternatives: buildStandardPostDeadlineAlternatives(),
-      };
-    } else {
-      independentAdvisoryNotes = {
-        show: true,
-        title: 'ملاحظات استشارية مستقلة بعد اكتساب القطعية (إرشادات التحقق والمسارات الموازية)',
-        summary:
-          'يجب إرفاق البينة الموثقة التي تثبت تاريخ العلم الفعلي بسبب الالتماس للتأكد من تقديمه خلال (30) يوماً من تاريخ العلم وفق المادة (201) من نظام المرافعات الشرعية، مع مراعاة المسارات النظامية الموازية التالية عند الاقتضاء:',
-        alternatives: buildStandardPostDeadlineAlternatives(),
-      };
-    }
+    deadlineAlert = nature.isCriminal
+      ? 'في القضايا الجزائية، يخضع التماس إعادة النظر للحالات الحصرية الواردة في المادة (204) من نظام الإجراءات الجزائية مع إرفاق البينة الموثقة على السبب وتاريخ العلم به.'
+      : 'المدة النظامية لالتماس إعادة النظر هي (30) ثلاثون يوماً تبدأ من اليوم الذي يثبت فيه علم الملتمس بتوافر أحد الأسباب الحصرية المنصوص عليها في المادة (200) من نظام المرافعات الشرعية.';
+
+    independentAdvisoryNotes = {
+      show: true,
+      title: !hasReason
+        ? 'ملاحظات استشارية مستقلة: عدم ظهور سبب صريح لالتماس إعادة النظر في المستند والبدائل النظامية المتاحة'
+        : 'ملاحظات استشارية مستقلة بعد اكتساب القطعية (إرشادات التحقق والمسارات الموازية)',
+      summary: !hasReason
+        ? `لم يظهر في نص الصك المرفق (${nature.natureLabel}) سبب حاسم ومتحقق بمفرده من الحالات الحصرية لالتماس إعادة النظر وفق (${petitionStatute}). وعليه تم إعداد المسودة مع تحديد البيانات المطلوب التحقق منها من ملف القضية، وتُعرض أدناه المسارات النظامية الموازية:`
+        : `يجب إرفاق البينة الموثقة التي تثبت تاريخ العلم الفعلي بسبب الالتماس وفق (${petitionStatute})، مع مراعاة المسارات النظامية الموازية التالية عند الاقتضاء:`,
+      alternatives: buildStandardPostDeadlineAlternatives(nature.isCriminal),
+    };
 
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء ${court} (${circuit}) — سلمهم الله
+${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${court} (${circuit}) — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
 الموضوع: صحيفة التماس إعادة نظر في الحكم النهائي رقم (${deedNo})
 الصادر في القضية رقم: (${caseNo}) وتاريخ: (${hijriDate})
+طبيعة الصك: ${nature.natureLabel}
 الملتمس: ${roleLabel} (${petitionerName})
 الملتمس ضده: ${respondentName}
 
 أولاً: بيان الحكم الملتمس إعادة النظر فيه ومنطوقه حرفياً:
 صدر الصك رقم (${deedNo}) وتاريخ (${hijriDate}) وقضى منطوقه حرفياً بـ:
 "${verdict}"
-وقد اكتسب الحكم الصفة النهائية / القطعية وفق الثابت في الأوراق.
+${comprehensiveSummaryBlock ? `\nعناصر إضافية مستخرجة من الصك:\n${comprehensiveSummaryBlock}` : ''}
 
 ثانياً: سبب الالتماس المعتبر نظاماً وبدء احتساب المدة من تاريخ العلم:
-- السند النظامي: المادة (200) والمادة (201) من نظام المرافعات الشرعية (وتقابلها المادة 204 من نظام الإجراءات الجزائية في القضايا الجزائية).
+- السند النظامي الملائم لطبيعة الصك: ${petitionStatute}.
 - سبب الالتماس: ${
       hasReason
         ? userProvidedReason
-        : `${MEMO_MISSING_PLACEHOLDER} (تنبيه صريح: لم يظهر في المستند المرفق سبب محدد ومتحقق من حالات الالتماس الحصرية؛ يجب تحديد السبب وإرفاق مستنداته المؤيدة قبل التقديم، ومراجعة خانة البدائل النظامية المستقلة)`
+        : `لم يظهر في نص الصك المرفق سبب محدد ومتحقق من الحالات الحصرية للالتماس؛ يلزم من مقدم الطلب تحديد السبب النظامي بدقة وإرفاق مستنداته القاطعة من ملف القضية قبل التقديم الرسمي.`
     }
-- تاريخ العلم الفعلي بالسبب: ${knowledgeDate} (تُحسب مدة الـ 30 يوماً النظامية لتقديم الالتماس من تاريخ العلم الثابت بالسبب لا من تاريخ صدور الحكم).
+- تاريخ العلم الفعلي بالسبب: ${knowledgeDate} (مع إرفاق البينة الدالة على تاريخ العلم).
 
 ثالثاً: الوقائع الواردة في الصك والملابسات المؤيدة للالتماس:
 ${facts}
+${
+  detectedAmbiguities.length > 0
+    ? `\nملاحظات ونقاط تستدعي التحقق من ملف القضية:\n${detectedAmbiguities
+        .map((a, idx) => `${idx + 1}. ${a.topic}: ${a.detailsFromDeed} — (المطلوب التحقق منه: ${a.verificationNeeded})`)
+        .join('\n')}`
+    : ''
+}
 ${userExtra}
 رابعاً: طلبات الملتمس:
 بناءً على ما تقدم، نلتمس من أصحاب الفضيلة التكرم بالحكم بالآتي:
-1. قبول التماس إعادة النظر شكلاً لتقديمه خلال ثلاثين يوماً من تاريخ العلم بالسبب المبيّن أعلاه.
-2. وقف تنفيذ الحكم الملتمس إعادة النظر فيه مؤقتاً لحين الفصل في الالتماس متى ما خُشي وقوع ضرر جسيم يتعذر تداركه.
+1. قبول التماس إعادة النظر شكلاً لتقديمه وفق الضوابط والميعاد النظامي من تاريخ العلم بالسبب المبيّن أعلاه.
+2. وقف تنفيذ الحكم الملتمس إعادة النظر فيه مؤقتاً لحين الفصل في الالتماس متى ما توافرت مبرراته النظامية.
 3. وفي الموضوع: إعادة النظر في الحكم رقم (${deedNo}) والعدول عنه والقضاء مجدداً بما يقتضيه الوجه الشرعي والنظامي وفق البينات المقدمة.
 
 والله يحفظكم ويرعاكم،،،
@@ -658,24 +1347,28 @@ ${MEMO_MANDATORY_DISCLAIMER}`;
   } else if (memoTypeId === 'expert_report_comment') {
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
+${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
 الموضوع: مذكرة تعقيب على تقرير الخبرة
 في القضية رقم: (${caseNo}) وتاريخ: (${hijriDate})
+طبيعة الملف: ${nature.natureLabel}
 المدعي: ${plaintiff} | المدعى عليه: ${defendant}
 مقدمة من: ${roleLabel}
 
 أولاً: خلاصة ما ورد في المستند بشأن الوقائع وتقرير الخبرة:
 - الوقائع الواردة في المستند: ${facts}
 - ما ورد بشأن تقرير الخبرة: ${expert}
+${comprehensiveSummaryBlock ? `\nبيانات مكملة من المستند:\n${comprehensiveSummaryBlock}` : ''}
 
-ثانياً: الملاحظات الفنية والنظامية على تقرير الخبرة (وفق نظام الإثبات):
-1. مدى التزام التقرير بنطاق المأمورية المحددة في قرار الندب: ${MEMO_MISSING_PLACEHOLDER}.
+ثانياً: الملاحظات الفنية والنظامية على تقرير الخبرة (وفق نظام الإثبات المواد 110 - 122):
+1. مدى التزام التقرير بنطاق المأمورية المحددة في قرار الندب: يُستكمل بمراجعة قرار الندب وتقرير الخبير في ملف القضية.
 2. مدى مناقشة الخبير لكافة المستندات والبينات المقدمة من الأطراف: ${
-      context?.reasoningDefects?.length ? context.reasoningDefects.join('؛ ') : MEMO_MISSING_PLACEHOLDER
-    }.
-3. مدى كفاية التسبيب الفني والمنهجية المحاسبية/الهندسية المتبعة في النتيجة النهائية للتقرير: ${MEMO_MISSING_PLACEHOLDER}.
+      context?.reasoningDefects?.length
+        ? context.reasoningDefects.join('؛ ')
+        : 'تُراجع المستندات التي أغفل التقرير مناقشتها وتُرفق جدولياً.'
+    }
+3. مدى كفاية التسبيب الفني والمنهجية المحاسبية/الهندسية المتبعة في النتيجة النهائية للتقرير: يُستكمل بتفصيل الفروقات الرقمية أو الفنية من واقع التقرير.
 ${userExtra}
 ثالثاً: الطلبات الختامية:
 نلتمس من فضيلتكم التكرم بما يلي:
@@ -692,19 +1385,21 @@ ${MEMO_MANDATORY_DISCLAIMER}`;
   } else if (memoTypeId === 'incidental_requests_defense') {
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
+${suitabilityNoticeBlock}أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
 الموضوع: مذكرة بدفاع وطلبات عارضة
 في القضية رقم: (${caseNo}) وتاريخ: (${hijriDate})
+طبيعة الملف: ${nature.natureLabel}
 المدعي: ${plaintiff} | المدعى عليه: ${defendant}
 مقدمة من: ${roleLabel}
 
 أولاً: موجز الوقائع كما وردت في المستند:
 ${facts}
+${comprehensiveSummaryBlock ? `\nعناصر إضافية مستخلصة من المستند:\n${comprehensiveSummaryBlock}` : ''}
 
-ثانياً: بيان ارتباط الطلب العارض بالدعوى الأصلية وأسانيده (المواد 82 - 85 مرافعات شرعية):
-1. وجه الارتباط الموضوعي بالدعوى الأصلية المنظورة: ${MEMO_MISSING_PLACEHOLDER}.
+ثانياً: بيان ارتباط الطلب العارض بالدعوى الأصلية وأسانيده (${statutoryBasisLine}):
+1. وجه الارتباط الموضوعي بالدعوى الأصلية المنظورة: يُبيّن مقدم الطلب العلاقة المباشرة بين الطلب العارض والطلبات الأصلية في ملف الدعوى قبل إقفال باب المرافعة.
 2. أوجه الدفاع التكميلية المستندة إلى أوراق الملف:
 ${substantiveSection}
 ${userExtra}
@@ -721,31 +1416,61 @@ ${userExtra}
 ---
 ${MEMO_MANDATORY_DISCLAIMER}`;
   } else {
-    // correction_interpretation_request
+    // correction_interpretation_request — معالجة ذكية شاملة لمواضع الغموض والحساب وطبيعة الصك
+    const correctionStatute = nature.isCriminal
+      ? 'المادة (218) من نظام الإجراءات الجزائية (الإحالة التكميلية فيما لم يرد فيه نص وبما لا يتعارض مع طبيعة الدعوى الجزائية) مقروءة مع المواد (171 و172 و173) من نظام المرافعات الشرعية'
+      : 'المواد (171 و172 و173) من نظام المرافعات الشرعية';
+
+    const targetCourtHeader = nature.isAppellate
+      ? `أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} (أو الدائرة مصدرة الموضع محل الإيضاح) — سلمهم الله`
+      : `أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله`;
+
+    const ambiguitiesDraftBlock =
+      detectedAmbiguities.length > 0
+        ? detectedAmbiguities
+            .map(
+              (item, idx) =>
+                `${idx + 1}. ${item.topic}:\n   - الثابت في نص الصك: ${item.detailsFromDeed}\n   - البيانات التي تتطلب التحقق والاستكمال من ملف القضية أو ملاحظات مقدم الطلب: ${item.verificationNeeded}`
+            )
+            .join('\n\n')
+        : `1. لم يرصد النص المتاح بمفرده خطأً كتابياً أو حسابياً ظاهراً بصورة آلية؛ لذا يلزم على مقدم الطلب تحديد العبارة الدقيقة أو الرقم محل التصحيح أو التفسير في منطوق الصك وإرفاق ما يؤيده من ملف القضية.`;
+
+    const specificVerificationItems =
+      detectedAmbiguities.length > 0
+        ? detectedAmbiguities.map((item, idx) => `${idx + 1}. ${item.verificationNeeded}`).join('\n')
+        : '1. تحديد موضع الخطأ المادي أو الغموض بدقة من نسخة الصك الرسمية ومطابقته مع محاضر الضبط والجلسات.';
+
     draftText = `بسم الله الرحمن الرحيم
 
-أصحاب الفضيلة رئيس وأعضاء ${circuit} في ${court} — سلمهم الله
+${suitabilityNoticeBlock}${targetCourtHeader}
 السلام عليكم ورحمة الله وبركاته، وبعد:
 
-الموضوع: طلب تصحيح / تفسير صك الحكم رقم (${deedNo})
+الموضوع: طلب تصحيح / تفسير ما وقع من لبس أو حاجة إلى إيضاح في صك الحكم رقم (${deedNo})
 في القضية رقم: (${caseNo}) وتاريخ الصك: (${hijriDate})
+طبيعة الصك: ${nature.natureLabel}
 المدعي: ${plaintiff} | المدعى عليه: ${defendant}
 مقدم الطلب: ${roleLabel}
 
-أولاً: منطوق الحكم المطلوب تصحيحه أو تفسيره (حرفياً كما ورد في الصك):
+أولاً: خلاصة الحكم والمنطوق محل الطلب (حرفياً كما ورد في الصك):
 "${verdict}"
+${comprehensiveSummaryBlock ? `\nالعناصر الإجرائية والموضوعية المرافقة في الصك:\n${comprehensiveSummaryBlock}` : ''}
+${cleanOrUndefined(context?.verbatimFacts) ? `\nموجز الوقائع الثابتة في الصك:\n${context!.verbatimFacts}` : ''}
 
-ثانياً: موضع الخطأ المادي أو الغموض في المنطوق والسند النظامي:
-- السند النظامي: المواد (171 و172 و173) من نظام المرافعات الشرعية.
-- بيان الخطأ المادي الكتابي/الحسابي أو موضع الغموض في المنطوق: ${
-      cleanOrUndefined(userNotes) || MEMO_MISSING_PLACEHOLDER
-    }.
-- الصياغة الصحيحة المطلوب إثباتها أو التفسير المطلوب إيضاحه: ${MEMO_MISSING_PLACEHOLDER}.
+ثانياً: السند النظامي ومواضع الغموض أو الإيضاح والحساب المستخرجة من نص الصك:
+- السند النظامي الملائم لطبيعة الصك: ${correctionStatute}.
+- النقاط التي تستدعي الإيضاح أو التفسير أو التحقق الحسابي وفق ما ورد في الصك نفسه:
 
-ثالثاً: الطلبات الختامية:
-نلتمس من أصحاب الفضيلة — عملاً بالمواد (171 - 173) من نظام المرافعات الشرعية — الأمر بتصحيح الخطأ المادي / تفسير الغموض الوارد في منطوق صك الحكم رقم (${deedNo}) وتدوين ذلك على نسخة الصك الأصلية وإصدار قرار التصحيح أو التفسير الملحق بالحكم.
+${ambiguitiesDraftBlock}
+${userExtra}
+ثالثاً: بيانات يلزم التحقق منها واستكمالها من ملف القضية قبل التقديم الرسمي:
+${specificVerificationItems}
 
-والله يحفظكم ويرعاكم،،،
+رابعاً: الطلبات الختامية:
+بناءً على ما تقدم — واستناداً إلى (${correctionStatute}) ودون المساس بأصل القضاء أو موضوع الحكم — نلتمس من أصحاب الفضيلة التكرم بالآتي:
+1. النظر في مواضع الإيضاح والتفسير أو التصحيح المادي/الحسابي المبيّنة في البند (ثانياً) أعلاه وفق الثابت في ملف القضية.
+2. إصدار قرار بالتفسير أو التصحيح اللازم وإلحاقه بنسخة صك الحكم رقم (${deedNo}) وإبلاغ الجهات المعنية بالتنفيذ بموجبه عند الاقتضاء.
+
+والله يحفظكم ويرعاكم ويسدد على طريق الحق خطاكم،،،
 مقدمه/ ${roleLabel}
 التوقيع: .........................
 التاريخ: ${MEMO_MISSING_PLACEHOLDER}
@@ -759,6 +1484,8 @@ ${MEMO_MANDATORY_DISCLAIMER}`;
     memoTitle: meta.title,
     draftText,
     deadlineAlert,
+    procedureSuitabilityAlert: suitability,
+    detectedAmbiguities,
     reconsiderationReasonFound,
     reconsiderationGroundCited,
     independentAdvisoryNotes,
