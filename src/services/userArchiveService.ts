@@ -99,6 +99,18 @@ export async function incrementUserTrialCount(userId: string, currentCount: numb
   }
 }
 
+export async function resetUserTrialCount(userId: string) {
+  const path = `users/${userId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      trialAnalysesUsed: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function activateOrSwitchUserSubscription(params: {
   userId: string;
   planId: 'monthly' | 'annual';

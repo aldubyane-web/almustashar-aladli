@@ -42,17 +42,21 @@ import {
   deleteMemorandumArchiveDoc,
   ensureUserProfileDoc,
   incrementUserTrialCount,
+  resetUserTrialCount,
   saveConsultationArchiveDoc,
   saveDeedArchiveDoc,
   saveMemorandumArchiveDoc,
 } from '../services/userArchiveService';
 import { UserPartyRole } from '../types/legal';
 
-const GUEST_TRIAL_STORAGE_KEY = 'judicial_advisor_guest_trial_count_v1';
+const LEGACY_GUEST_TRIAL_STORAGE_KEY = 'judicial_advisor_guest_trial_count_v1';
+const GUEST_TRIAL_STORAGE_KEY = 'judicial_advisor_guest_trial_count_v2';
+const USER_TRIAL_STORAGE_PREFIX = 'judicial_advisor_user_trial_count_v2_';
+const USER_TRIAL_V2_MIGRATED_PREFIX = 'judicial_advisor_trial_v2_migrated_';
 
-function readGuestTrialCount(): number {
+function readCountFromStorage(key: string): number {
   try {
-    const raw = window.localStorage.getItem(GUEST_TRIAL_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     const num = Number(raw);
     return Number.isFinite(num) && num >= 0 ? Math.min(100, Math.floor(num)) : 0;
   } catch {
@@ -60,9 +64,47 @@ function readGuestTrialCount(): number {
   }
 }
 
-function writeGuestTrialCount(count: number) {
+function writeCountToStorage(key: string, count: number) {
   try {
-    window.localStorage.setItem(GUEST_TRIAL_STORAGE_KEY, String(count));
+    window.localStorage.setItem(key, String(Math.max(0, Math.min(100, Math.floor(count)))));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readGuestTrialCount(): number {
+  try {
+    // Clear stale pre-fix v1 guest counter that could leak across tests
+    window.localStorage.removeItem(LEGACY_GUEST_TRIAL_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  return readCountFromStorage(GUEST_TRIAL_STORAGE_KEY);
+}
+
+function writeGuestTrialCount(count: number) {
+  writeCountToStorage(GUEST_TRIAL_STORAGE_KEY, count);
+}
+
+function readUserLocalTrialCount(uid: string): number {
+  return readCountFromStorage(`${USER_TRIAL_STORAGE_PREFIX}${uid}`);
+}
+
+function writeUserLocalTrialCount(uid: string, count: number) {
+  writeCountToStorage(`${USER_TRIAL_STORAGE_PREFIX}${uid}`, count);
+}
+
+function hasTrialV2Migrated(uid: string): boolean {
+  try {
+    return window.localStorage.getItem(`${USER_TRIAL_V2_MIGRATED_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markTrialV2Migrated(uid: string) {
+  try {
+    window.localStorage.setItem(`${USER_TRIAL_V2_MIGRATED_PREFIX}${uid}`, '1');
   } catch {
     // ignore storage errors
   }
@@ -154,6 +196,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [isProfileLoading, setIsProfileLoading] = useState(false);
   const [guestTrialCount, setGuestTrialCount] = useState<number>(() => readGuestTrialCount());
+  const [userLocalTrialCount, setUserLocalTrialCount] = useState<number>(0);
 
   const [archivedDeeds, setArchivedDeeds] = useState<ArchivedDeedRecord[]>([]);
   const [archivedMemoranda, setArchivedMemoranda] = useState<ArchivedMemoRecord[]>([]);
@@ -196,6 +239,7 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
 
   const clearAllPrivateState = () => {
     setProfile(null);
+    setUserLocalTrialCount(0);
     setArchivedDeeds([]);
     setArchivedMemoranda([]);
     setArchivedConsultations([]);
@@ -219,6 +263,8 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
         setIsProfileLoading(false);
         return;
       }
+
+      setUserLocalTrialCount(readUserLocalTrialCount(firebaseUser.uid));
 
       if (!firebaseUser.emailVerified) {
         // Email/password user has not verified email yet; don't attempt protected Firestore writes until verified
@@ -371,10 +417,34 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
     return true;
   }, [user, profile]);
 
-  const usedTrialAnalyses =
-    user && user.emailVerified && profile
-      ? Math.max(profile.trialAnalysesUsed ?? 0, 0)
-      : guestTrialCount;
+  // One-time reset for existing accounts whose trial counter was previously blocked/consumed during pre-fix builds
+  useEffect(() => {
+    if (!user || !user.emailVerified || !profile || isSubscribed) return;
+    if (hasTrialV2Migrated(user.uid)) return;
+
+    markTrialV2Migrated(user.uid);
+    if ((profile.trialAnalysesUsed ?? 0) > 0 && readUserLocalTrialCount(user.uid) === 0) {
+      setUserLocalTrialCount(0);
+      writeUserLocalTrialCount(user.uid, 0);
+      setProfile((prev) => (prev ? { ...prev, trialAnalysesUsed: 0 } : prev));
+      resetUserTrialCount(user.uid).catch(() => {
+        // Ignore if Firestore write is unavailable on external project
+      });
+    }
+  }, [user?.uid, user?.emailVerified, profile?.trialAnalysesUsed, isSubscribed]);
+
+  const usedTrialAnalyses = useMemo(() => {
+    if (isSubscribed) return 0;
+    if (user) {
+      // Signed-in accounts are strictly isolated from guest localStorage counts
+      if (profile) {
+        return Math.max(profile.trialAnalysesUsed ?? 0, userLocalTrialCount, 0);
+      }
+      return Math.max(userLocalTrialCount, 0);
+    }
+    return Math.max(guestTrialCount, 0);
+  }, [isSubscribed, user, profile, userLocalTrialCount, guestTrialCount]);
+
   const remainingTrialAnalyses = isSubscribed
     ? Number.POSITIVE_INFINITY
     : Math.max(0, FREE_TRIAL_LIMIT - usedTrialAnalyses);
@@ -563,15 +633,25 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
 
   const recordDeedAnalysisUsage = async () => {
     if (isSubscribed) return;
-    if (user && user.emailVerified && profile) {
-      try {
-        await incrementUserTrialCount(user.uid, profile.trialAnalysesUsed || 0);
-        return;
-      } catch {
-        // fallback to local device counter if offline/blocked
+    if (user) {
+      markTrialV2Migrated(user.uid);
+      const currentCount = profile
+        ? Math.max(profile.trialAnalysesUsed ?? 0, userLocalTrialCount, 0)
+        : userLocalTrialCount;
+      const nextCount = Math.min(100, currentCount + 1);
+      setUserLocalTrialCount(nextCount);
+      writeUserLocalTrialCount(user.uid, nextCount);
+
+      if (user.emailVerified && profile) {
+        try {
+          await incrementUserTrialCount(user.uid, currentCount);
+        } catch {
+          // Per-UID local counter already recorded usage cleanly
+        }
       }
+      return;
     }
-    const next = guestTrialCount + 1;
+    const next = Math.min(100, guestTrialCount + 1);
     setGuestTrialCount(next);
     writeGuestTrialCount(next);
   };
