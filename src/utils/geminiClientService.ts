@@ -47,9 +47,30 @@ import {
   supplementDeedResultWithLocalText,
 } from './clientDeedAnalyzer';
 
+function resolveApiBaseUrl(): string {
+  const raw = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+    ) {
+      return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+const API_BASE_URL = resolveApiBaseUrl();
+
 async function postGeminiApi<T>(endpoint: string, body: Record<string, any>): Promise<T | null> {
   try {
-    const response = await fetch(endpoint, {
+    const url = API_BASE_URL ? `${API_BASE_URL}${endpoint}` : endpoint;
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
