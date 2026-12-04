@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>الأسئلة الشائعة — منصة المستشار العدلي الذكي</title>
+    <meta
+      name="description"
+      content="الأسئلة الشائعة حول خدمات منصة المستشار العدلي الذكي وأنواع الملفات المدعومة وضوابط مراجعة المخرجات."
+    />
+    <meta name="theme-color" content="#020617" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #020617;
+        --surface: #0f172a;
+        --border: #1e293b;
+        --emerald: #10b981;
+        --amber: #fbbf24;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background-color: var(--bg);
+        color: var(--text);
+        font-family: 'Cairo', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, sans-serif;
+        line-height: 1.9;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: rgba(15, 23, 42, 0.92);
+        backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 16px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .brand-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--amber);
+        font-weight: 800;
+        font-size: 20px;
+        flex-shrink: 0;
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 800;
+        color: #ffffff;
+        line-height: 1.3;
+      }
+
+      .brand p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      main {
+        max-width: 880px;
+        margin: 0 auto;
+        padding: 28px 20px 48px;
+      }
+
+      .faq-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 20px 24px;
+        margin-bottom: 16px;
+      }
+
+      .faq-card h2 {
+        margin: 0 0 10px;
+        font-size: 16px;
+        font-weight: 800;
+        color: #6ee7b7;
+      }
+
+      .faq-card p {
+        margin: 0;
+        font-size: 15px;
+        color: #e2e8f0;
+      }
+
+      .signature {
+        text-align: center;
+        font-size: 15px;
+        font-weight: 700;
+        color: #6ee7b7;
+        margin: 24px 0 0;
+      }
+
+      footer {
+        border-top: 1px solid #0f172a;
+        padding: 22px 20px;
+        text-align: center;
+        font-size: 13px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">⚖</div>
+          <div>
+            <h1>الأسئلة الشائعة</h1>
+            <p>منصة المستشار العدلي الذكي</p>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="faq-card">
+        <h2>س: ما هي الخدمات التي تقدمها المنصة؟</h2>
+        <p>
+          ج: نقدم تحليلاً أولياً لصكوك الأحكام، ومحاضر الضبط، وتحقيقات النيابة، بالإضافة إلى مساعدة
+          في صياغة المذكرات واللوائح، واستعراض المواد النظامية وفق الأنظمة المعمول بها في المملكة
+          العربية السعودية.
+        </p>
+      </section>
+
+      <section class="faq-card">
+        <h2>س: ما أنواع الملفات التي يمكنني رفعها؟</h2>
+        <p>
+          ج: نقبل ملفات PDF، وصور JPG وPNG وWebP، كما يمكنك لصق نص الصك أو المستند مباشرة في
+          المربع المخصص.
+        </p>
+      </section>
+
+      <section class="faq-card">
+        <h2>س: هل التحليل الذي أحصل عليه يغني عن مراجعة المحامي؟</h2>
+        <p>
+          ج: لا أبداً. التحليل والمسودات الناتجة هما أداة مساعدة للتوضيح والتهيئة الأولية فقط، ولا
+          يُعدّان استشارة قانونية، ويجب عليك دائماً مراجعة محامٍ مختص ومطابقة البيانات مع الصك
+          الأصلي وملف القضية قبل التقديم.
+        </p>
+      </section>
+
+      <section class="faq-card">
+        <h2>س: كم يستغرق الحصول على التحليل؟</h2>
+        <p>
+          ج: تتم معالجة الطلبات بسرعة فورية عادةً، وقد يختلف الوقت قليلاً بحسب حجم الملف أو عدد
+          صفحاته أو وضوح النص والصور المرفقة.
+        </p>
+      </section>
+
+      <section class="faq-card">
+        <h2>س: ما الذي يجب مراعاته عند مراجعة المخرجات قبل استخدامها؟</h2>
+        <p>
+          ج: يُنصح دائماً بمراجعة دقة الأسماء والأرقام والتواريخ والمبالغ، والتحقق من درجة الحكم
+          وحالته النظامية (ابتدائي، مستأنف، مكتسب القطعية، أو واجب التنفيذ)، واستكمال أي بيانات
+          غير واردة في المستند من ملف القضية أو منصة ناجز.
+        </p>
+      </section>
+
+      <p class="signature">منصة المستشار العدلي الذكي</p>
+    </main>
+
+    <footer>
+      <div>منصة المستشار العدلي الذكي</div>
+    </footer>
+  </body>
+</html>

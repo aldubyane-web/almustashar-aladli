@@ -13,6 +13,8 @@ import {
   Crown,
   User as UserIcon,
   Archive,
+  Info,
+  HelpCircle,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
@@ -24,6 +26,8 @@ interface HeaderProps {
   onReset: () => void;
   onOpenChat?: () => void;
   onOpenDeedAnalyzer?: () => void;
+  onOpenAbout?: () => void;
+  onOpenFaq?: () => void;
   isDeedAnalyzerActive?: boolean;
   isChatActive?: boolean;
   hasActiveDeedForChat?: boolean;
@@ -39,6 +43,8 @@ export const Header: React.FC<HeaderProps> = ({
   onReset,
   onOpenChat,
   onOpenDeedAnalyzer,
+  onOpenAbout,
+  onOpenFaq,
   isDeedAnalyzerActive,
   isChatActive,
   hasActiveDeedForChat,
@@ -278,12 +284,36 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={onOpenStatutes}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors shadow-sm cursor-pointer"
             title="تصفح مواد الأنظمة العدلية المعتمدة"
           >
             <BookOpen className="w-3.5 h-3.5 text-emerald-400" />
             <span>مستعرض المواد النظامية</span>
           </button>
+
+          {onOpenAbout && (
+            <button
+              type="button"
+              onClick={onOpenAbout}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors shadow-sm cursor-pointer"
+              title="من نحن"
+            >
+              <Info className="w-3.5 h-3.5 text-emerald-400" />
+              <span>من نحن</span>
+            </button>
+          )}
+
+          {onOpenFaq && (
+            <button
+              type="button"
+              onClick={onOpenFaq}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors shadow-sm cursor-pointer"
+              title="الأسئلة الشائعة"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+              <span>الأسئلة الشائعة</span>
+            </button>
+          )}
 
           <PWAInstallButton />
 

@@ -50,6 +50,12 @@ import { AuthModal } from './components/AuthModal';
 import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
 import { AccountSettingsModal } from './components/AccountSettingsModal';
 import { PrivacyPolicyModal, PrivacyPolicyStandaloneView } from './components/PrivacyPolicyModal';
+import {
+  AboutUsModal,
+  AboutUsStandaloneView,
+  FaqModal,
+  FaqStandaloneView,
+} from './components/AboutAndFaqPages';
 import { useAuthSubscription } from './context/AuthSubscriptionContext';
 import { ArchivedDeedRecord } from './types/subscription';
 import { ActiveDeedChatContext, AnalysisResult, DetailedDeedAnalysis, UserPartyRole } from './types/legal';
@@ -80,10 +86,15 @@ export default function App() {
   const [isAppealModalOpen, setIsAppealModalOpen] = useState(false);
   const [isDefendantAppealModalOpen, setIsDefendantAppealModalOpen] = useState(false);
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
-  const [isStandalonePrivacyRoute, setIsStandalonePrivacyRoute] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+  const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
+  const [isFaqModalOpen, setIsFaqModalOpen] = useState(false);
+  const [standaloneRoute, setStandaloneRoute] = useState<'none' | 'privacy' | 'about' | 'faq'>(() => {
+    if (typeof window === 'undefined') return 'none';
     const p = window.location.pathname.replace(/\/+$/, '');
-    return p === '/privacy';
+    if (p === '/privacy') return 'privacy';
+    if (p === '/about') return 'about';
+    if (p === '/faq') return 'faq';
+    return 'none';
   });
   const [selectedDeedForAppeal, setSelectedDeedForAppeal] = useState<DetailedDeedAnalysis | null>(null);
   const [activeDeedChatContext, setActiveDeedChatContext] = useState<ActiveDeedChatContext | null>(null);
@@ -104,7 +115,10 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       const p = window.location.pathname.replace(/\/+$/, '');
-      setIsStandalonePrivacyRoute(p === '/privacy');
+      if (p === '/privacy') setStandaloneRoute('privacy');
+      else if (p === '/about') setStandaloneRoute('about');
+      else if (p === '/faq') setStandaloneRoute('faq');
+      else setStandaloneRoute('none');
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -295,12 +309,34 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
 
   const isDeedPresent = !!(analysis?.detailedDeed || analysis?.deedVerdict);
 
-  if (isStandalonePrivacyRoute) {
+  if (standaloneRoute === 'privacy') {
     return (
       <PrivacyPolicyStandaloneView
         onBackToApp={() => {
           window.history.pushState({}, '', '/');
-          setIsStandalonePrivacyRoute(false);
+          setStandaloneRoute('none');
+        }}
+      />
+    );
+  }
+
+  if (standaloneRoute === 'about') {
+    return (
+      <AboutUsStandaloneView
+        onBackToApp={() => {
+          window.history.pushState({}, '', '/');
+          setStandaloneRoute('none');
+        }}
+      />
+    );
+  }
+
+  if (standaloneRoute === 'faq') {
+    return (
+      <FaqStandaloneView
+        onBackToApp={() => {
+          window.history.pushState({}, '', '/');
+          setStandaloneRoute('none');
         }}
       />
     );
@@ -344,6 +380,8 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
           setErrorMessage(null);
           setViewMode('deed_gemini');
         }}
+        onOpenAbout={() => setIsAboutModalOpen(true)}
+        onOpenFaq={() => setIsFaqModalOpen(true)}
         isDeedAnalyzerActive={!analysis && viewMode === 'deed_gemini'}
         isChatActive={(!analysis && viewMode === 'standalone_chat') || (!!analysis && activeTab === 'consultant')}
         hasActiveDeedForChat={Boolean(activeDeedChatContext)}
@@ -932,6 +970,22 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
           <span className="text-slate-700">|</span>
           <button
             type="button"
+            onClick={() => setIsAboutModalOpen(true)}
+            className="text-emerald-400 hover:text-emerald-300 underline underline-offset-4 font-semibold transition-colors cursor-pointer"
+          >
+            من نحن
+          </button>
+          <span className="text-slate-700">|</span>
+          <button
+            type="button"
+            onClick={() => setIsFaqModalOpen(true)}
+            className="text-emerald-400 hover:text-emerald-300 underline underline-offset-4 font-semibold transition-colors cursor-pointer"
+          >
+            الأسئلة الشائعة
+          </button>
+          <span className="text-slate-700">|</span>
+          <button
+            type="button"
             onClick={() => setIsPrivacyModalOpen(true)}
             className="text-emerald-400 hover:text-emerald-300 underline underline-offset-4 font-semibold transition-colors cursor-pointer"
           >
@@ -972,6 +1026,10 @@ ${analysis.chargesAndStatutes.map((c, i) => `${i + 1}. ${c.charge} - ${c.statute
         onOpenArchivedDeedInChat={handleOpenArchivedDeedInChat}
         onOpenPrivacyPolicy={() => setIsPrivacyModalOpen(true)}
       />
+
+      {/* About Us & FAQ Modals */}
+      <AboutUsModal isOpen={isAboutModalOpen} onClose={() => setIsAboutModalOpen(false)} />
+      <FaqModal isOpen={isFaqModalOpen} onClose={() => setIsFaqModalOpen(false)} />
 
       {/* Privacy Policy & Terms of Use Modal */}
       <PrivacyPolicyModal

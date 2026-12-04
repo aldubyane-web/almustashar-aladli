@@ -25,11 +25,20 @@ export default defineConfig(({command}) => {
         enforce: 'post',
         configureServer(server) {
           server.middlewares.use((req, res, next) => {
-            if (req.url === '/privacy' || req.url === '/privacy/') {
-              const privacyFile = path.resolve(import.meta.dirname, 'public', 'privacy.html');
-              if (fs.existsSync(privacyFile)) {
+            const staticPageMap: Record<string, string> = {
+              '/privacy': 'privacy.html',
+              '/privacy/': 'privacy.html',
+              '/about': 'about.html',
+              '/about/': 'about.html',
+              '/faq': 'faq.html',
+              '/faq/': 'faq.html',
+            };
+            const matchedFile = req.url ? staticPageMap[req.url] : undefined;
+            if (matchedFile) {
+              const targetFile = path.resolve(import.meta.dirname, 'public', matchedFile);
+              if (fs.existsSync(targetFile)) {
                 res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                res.end(fs.readFileSync(privacyFile, 'utf-8'));
+                res.end(fs.readFileSync(targetFile, 'utf-8'));
                 return;
               }
             }
@@ -56,7 +65,7 @@ export default defineConfig(({command}) => {
         manifest: false,
         includeAssets: ['manifest.json'],
         workbox: {
-          cacheId: 'almustashar-aladli-v10',
+          cacheId: 'almustashar-aladli-v11',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
@@ -69,7 +78,7 @@ export default defineConfig(({command}) => {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'adli-html-pages-v10',
+                cacheName: 'adli-html-pages-v11',
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 10,
@@ -85,7 +94,7 @@ export default defineConfig(({command}) => {
                 url.origin === self.location.origin && /\.(?:js|css)$/i.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'adli-app-assets-v10',
+                cacheName: 'adli-app-assets-v11',
                 networkTimeoutSeconds: 6,
                 expiration: {
                   maxEntries: 30,

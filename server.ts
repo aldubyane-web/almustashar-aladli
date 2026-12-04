@@ -220,15 +220,22 @@ async function startServer() {
     }
   });
 
-  const privacyFile = path.resolve(__dirname, 'public', 'privacy.html');
-  app.get(['/privacy', '/privacy/'], (_req, res, next) => {
-    if (fs.existsSync(privacyFile)) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.sendFile(privacyFile);
-      return;
-    }
-    next();
-  });
+  const staticPages: Array<{ routes: string[]; fileName: string }> = [
+    { routes: ['/privacy', '/privacy/'], fileName: 'privacy.html' },
+    { routes: ['/about', '/about/'], fileName: 'about.html' },
+    { routes: ['/faq', '/faq/'], fileName: 'faq.html' },
+  ];
+  for (const page of staticPages) {
+    const filePath = path.resolve(__dirname, 'public', page.fileName);
+    app.get(page.routes, (_req, res, next) => {
+      if (fs.existsSync(filePath)) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.sendFile(filePath);
+        return;
+      }
+      next();
+    });
+  }
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
