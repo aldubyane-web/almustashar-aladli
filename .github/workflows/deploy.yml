@@ -26,10 +26,23 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: npm install --legacy-peer-deps
-      - name: Build with Vite
+      - name: Type-check TypeScript
+        run: npm run lint
+      - name: Build with Vite for GitHub Pages
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: npx vite build --base=./
+      - name: Prepare GitHub Pages static routes and verify assets
+        run: |
+          touch dist/.nojekyll
+          cp dist/index.html dist/404.html
+          mkdir -p dist/privacy
+          cp dist/privacy.html dist/privacy/index.html
+          test -f dist/index.html
+          test -f dist/manifest.json
+          test -f dist/privacy.html
+          test -f dist/privacy/index.html
+          test -f dist/.well-known/assetlinks.json
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
