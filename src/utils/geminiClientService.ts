@@ -57,6 +57,8 @@ import {
   extractTextFromPdfFileInBrowser,
 } from './clientDeedAnalyzer';
 
+declare const __APP_GEMINI_API_KEY__: string | undefined;
+
 const LOCAL_STORAGE_KEY_CANDIDATES = [
   'GEMINI_API_KEY',
   'gemini_api_key',
@@ -66,19 +68,26 @@ const LOCAL_STORAGE_KEY_CANDIDATES = [
 
 let isPrimaryQuotaExhausted = false;
 
+function isUsableGeminiKey(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const cleaned = val.trim();
+  return (
+    cleaned.length > 10 &&
+    cleaned !== 'dummy-fallback-key' &&
+    cleaned !== 'MY_GEMINI_API_KEY'
+  );
+}
+
 /**
- * قراءة مفتاح Gemini API من localStorage أولاً ثم من process.env.GEMINI_API_KEY
+ * قراءة مفتاح Gemini API من localStorage أولاً ثم من المتغيرات المحقونة أثناء البناء (__APP_GEMINI_API_KEY__ / VITE_GEMINI_API_KEY)
  */
 export function resolveBrowserGeminiApiKey(): string {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       for (const storageKey of LOCAL_STORAGE_KEY_CANDIDATES) {
         const stored = window.localStorage.getItem(storageKey);
-        if (stored && stored.trim()) {
-          const cleaned = stored.trim();
-          if (cleaned !== 'dummy-fallback-key' && cleaned !== 'MY_GEMINI_API_KEY') {
-            return cleaned;
-          }
+        if (isUsableGeminiKey(stored)) {
+          return stored.trim();
         }
       }
     }
@@ -86,13 +95,17 @@ export function resolveBrowserGeminiApiKey(): string {
     // Ignore restricted storage environments
   }
 
-  const envKey = (
-    (typeof process !== 'undefined' && process.env && process.env.GEMINI_API_KEY) ||
-    ''
-  ).trim();
+  const definedKey = typeof __APP_GEMINI_API_KEY__ === 'string' ? __APP_GEMINI_API_KEY__ : '';
+  if (isUsableGeminiKey(definedKey)) {
+    return definedKey.trim();
+  }
 
-  if (envKey && envKey !== 'dummy-fallback-key' && envKey !== 'MY_GEMINI_API_KEY') {
-    return envKey;
+  const viteEnvKey =
+    typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GEMINI_API_KEY
+      ? String((import.meta as any).env.VITE_GEMINI_API_KEY)
+      : '';
+  if (isUsableGeminiKey(viteEnvKey)) {
+    return viteEnvKey.trim();
   }
 
   return '';
@@ -101,6 +114,9 @@ export function resolveBrowserGeminiApiKey(): string {
 function createBrowserGeminiClient(): GoogleGenAI | null {
   const apiKey = resolveBrowserGeminiApiKey();
   if (!apiKey) return null;
+  if (apiKey.startsWith('AQ.')) {
+    return new GoogleGenAI({ apiKey, vertexai: true });
+  }
   return new GoogleGenAI({ apiKey });
 }
 
@@ -481,6 +497,8 @@ export async function analyzeJudgmentDeedClient(params: {
     ? `${baseUserPrompt}\n\nنص صك الحكم المرفق للتحليل الحرفي:\n"""\n${params.documentText!.trim()}\n"""`
     : baseUserPrompt;
 
+  let lastGeminiError: any = null;
+
   if (client) {
     const parts: any[] = [];
     if (hasFile && cleanBase64) {
@@ -523,7 +541,15 @@ export async function analyzeJudgmentDeedClient(params: {
           break;
         }
       } catch (err: any) {
-        const msg = (err?.message || String(err)).toLowerCase();
+        lastGeminiError = err;
+        const rawErrMsg = err?.message || String(err);
+        const msg = rawErrMsg.toLowerCase();
+        console.error('[Gemini Deed Analysis Attempt Error]', {
+          model: attempt.model,
+          useSchema: attempt.useSchema,
+          status: err?.status || err?.code,
+          message: rawErrMsg,
+        });
         if (
           msg.includes('unable to process') ||
           msg.includes('password') ||
@@ -536,7 +562,12 @@ export async function analyzeJudgmentDeedClient(params: {
             'تعذر قراءة الملف المرفوع. يرجى التأكد من أن ملف PDF أو الصورة سليم وواضح وغير محمي بكلمة مرور، أو استخدام خيار «لصق نص الصك».'
           );
         }
-        if (msg.includes('permission_denied') || msg.includes('api_key_invalid') || msg.includes('403')) {
+        if (
+          msg.includes('permission_denied') ||
+          msg.includes('api_key_invalid') ||
+          msg.includes('api key not valid') ||
+          msg.includes('403')
+        ) {
           break;
         }
       }
@@ -549,6 +580,10 @@ export async function analyzeJudgmentDeedClient(params: {
       });
       return { result: normalized };
     }
+  } else {
+    console.warn(
+      '[Gemini Deed Analysis] No GEMINI_API_KEY found in build env or localStorage; falling back to local browser PDF/text parser.'
+    );
   }
 
   // Fallback directly inside browser via unpdf (for PDFs) or text literal analyzer
@@ -562,23 +597,52 @@ export async function analyzeJudgmentDeedClient(params: {
   }
 
   if (params.file && effectiveMime === 'application/pdf') {
-    const extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
-    if (extractedPdf.text && extractedPdf.text.length >= 25) {
-      return {
-        result: analyzeDeedTextToStructuredResult(extractedPdf.text, {
-          userPartyRole: resolvedPartyRole,
-          fileName: params.file.name,
-        }),
-        totalPages: extractedPdf.totalPages,
-      };
+    try {
+      const extractedPdf = await extractTextFromPdfFileInBrowser(params.file);
+      if (extractedPdf.text && extractedPdf.text.length >= 10) {
+        return {
+          result: analyzeDeedTextToStructuredResult(extractedPdf.text, {
+            userPartyRole: resolvedPartyRole,
+            fileName: params.file.name,
+          }),
+          totalPages: extractedPdf.totalPages,
+        };
+      }
+    } catch (pdfErr: any) {
+      console.error('[Browser PDF Fallback Extraction Error]', pdfErr);
+    }
+  }
+
+  if (lastGeminiError) {
+    const errText = String(lastGeminiError?.message || lastGeminiError || '').toLowerCase();
+    if (
+      errText.includes('api_key_invalid') ||
+      errText.includes('api key not valid') ||
+      errText.includes('permission_denied') ||
+      errText.includes('403')
+    ) {
+      throw new Error(
+        'تعذر الاتصال بمحرك الذكاء الاصطناعي لقراءة الصك المصوّر بسبب عدم صلاحية مفتاح Gemini API أو تقييده على نطاق مختلف (403 / API_KEY_INVALID). يمكنك رفع ملف PDF إلكتروني من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+      );
+    }
+    if (errText.includes('429') || errText.includes('resource_exhausted') || errText.includes('quota')) {
+      throw new Error(
+        'تم تجاوز الحد المسموح مؤقتاً لمحرك الذكاء الاصطناعي (429 / RESOURCE_EXHAUSTED). يرجى المحاولة بعد قليل أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+      );
     }
     throw new Error(
-      'الملف المرفوع يبدو صورة ممسوحة ضوئياً بدون طبقة نصية مقروءة. يُرجى رفع ملف PDF الإلكتروني الأصلي الصادر من منصة ناجز، أو استخدام خيار «لصق نص الصك» مباشرة (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
+      `تعذر قراءة الملف المرفوع عبر الذكاء الاصطناعي (${String(lastGeminiError?.status || lastGeminiError?.code || 'AI_ERROR')}). يرجى التأكد من رفع ملف PDF إلكتروني من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).`
+    );
+  }
+
+  if (params.file && effectiveMime === 'application/pdf') {
+    throw new Error(
+      'الملف المرفوع يبدو صورة ممسوحة ضوئياً بدون طبقة نصية مقروءة، ولم يتم ربط مفتاح Gemini API في إعدادات النشر (GitHub Secrets: GEMINI_API_KEY) لقراءة الصكوك المصوّرة. يُرجى رفع ملف PDF الإلكتروني الأصلي الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
     );
   }
 
   throw new Error(
-    'لقراءة الصكوك المصوّرة مباشرة بدقة عالية، يُرجى رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» (لن يتم احتساب هذه المحاولة من تجربتك المجانية).'
+    'لقراءة صور الصكوك مباشرة، يلزم إعداد مفتاح GEMINI_API_KEY في إعدادات النشر (GitHub Secrets) وإعادة النشر. حالياً يمكنك رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
   );
 }
 

@@ -9,31 +9,56 @@ function pickConfigValue(envVal: unknown, jsonVal: unknown): string {
   return typeof jsonVal === 'string' ? jsonVal.trim() : '';
 }
 
+const envProjectId = pickConfigValue(import.meta.env.VITE_FIREBASE_PROJECT_ID, '');
+const envApiKey = pickConfigValue(import.meta.env.VITE_FIREBASE_API_KEY, '');
+const isCustomExternalProject =
+  (Boolean(envProjectId) && envProjectId !== (appletFirebaseConfig.projectId || '').trim()) ||
+  (Boolean(envApiKey) && envApiKey !== (appletFirebaseConfig.apiKey || '').trim());
+
+const resolvedProjectId = isCustomExternalProject
+  ? envProjectId
+  : pickConfigValue(envProjectId, appletFirebaseConfig.projectId);
+
 const resolvedFirebaseConfig = {
-  apiKey: pickConfigValue(import.meta.env.VITE_FIREBASE_API_KEY, appletFirebaseConfig.apiKey),
-  authDomain: pickConfigValue(
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-    appletFirebaseConfig.authDomain
-  ),
-  projectId: pickConfigValue(
-    import.meta.env.VITE_FIREBASE_PROJECT_ID,
-    appletFirebaseConfig.projectId
-  ),
-  storageBucket: pickConfigValue(
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-    appletFirebaseConfig.storageBucket
-  ),
-  messagingSenderId: pickConfigValue(
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-    appletFirebaseConfig.messagingSenderId
-  ),
-  appId: pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, appletFirebaseConfig.appId),
+  apiKey: isCustomExternalProject
+    ? envApiKey
+    : pickConfigValue(envApiKey, appletFirebaseConfig.apiKey),
+  authDomain: isCustomExternalProject
+    ? pickConfigValue(
+        import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+        resolvedProjectId ? `${resolvedProjectId}.firebaseapp.com` : ''
+      )
+    : pickConfigValue(
+        import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+        appletFirebaseConfig.authDomain
+      ),
+  projectId: resolvedProjectId,
+  storageBucket: isCustomExternalProject
+    ? pickConfigValue(
+        import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+        resolvedProjectId ? `${resolvedProjectId}.firebasestorage.app` : ''
+      )
+    : pickConfigValue(
+        import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+        appletFirebaseConfig.storageBucket
+      ),
+  messagingSenderId: isCustomExternalProject
+    ? pickConfigValue(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID, '')
+    : pickConfigValue(
+        import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+        appletFirebaseConfig.messagingSenderId
+      ),
+  appId: isCustomExternalProject
+    ? pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, '')
+    : pickConfigValue(import.meta.env.VITE_FIREBASE_APP_ID, appletFirebaseConfig.appId),
 };
 
-const resolvedFirestoreDatabaseId = pickConfigValue(
-  import.meta.env.VITE_FIREBASE_DATABASE_ID,
-  appletFirebaseConfig.firestoreDatabaseId
-);
+const resolvedFirestoreDatabaseId = isCustomExternalProject
+  ? pickConfigValue(import.meta.env.VITE_FIREBASE_DATABASE_ID, '')
+  : pickConfigValue(
+      import.meta.env.VITE_FIREBASE_DATABASE_ID,
+      appletFirebaseConfig.firestoreDatabaseId
+    );
 
 const missingRequiredKeys = (['apiKey', 'authDomain', 'projectId', 'appId'] as const).filter(
   (key) => !resolvedFirebaseConfig[key]
@@ -44,6 +69,7 @@ export const firebaseConfigStatus = {
   missingKeys: missingRequiredKeys,
   projectId: resolvedFirebaseConfig.projectId,
   authDomain: resolvedFirebaseConfig.authDomain,
+  isCustomExternalProject,
 };
 
 if (!firebaseConfigStatus.isValid) {

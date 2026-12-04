@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
+import { firebaseConfigStatus } from '../firebase';
 
 interface MappedAuthError {
   message: string;
@@ -28,12 +29,13 @@ function mapAuthErrorToArabic(err: any): MappedAuthError {
     typeof window !== 'undefined' && window.location?.hostname
       ? window.location.hostname
       : 'aldubyane-web.github.io';
+  const projectLabel = firebaseConfigStatus.projectId || 'Firebase';
 
   switch (rawCode) {
     case 'auth/unauthorized-domain':
       return {
         code: rawCode,
-        message: `النطاق الحالي (${hostname}) غير مضاف ضمن النطاقات المصرح بها في Firebase. أضف «${hostname}» في Firebase Console ← Authentication ← Settings ← Authorized domains ثم أعد المحاولة.`,
+        message: `النطاق الحالي (${hostname}) غير مضاف ضمن النطاقات المصرح بها في مشروع Firebase (${projectLabel}). أضف «${hostname}» في Firebase Console ← Authentication ← Settings ← Authorized domains، أو اربط مشروع Firebase الخاص بك عبر إعدادات GitHub Secrets (VITE_FIREBASE_*) ثم أعد النشر.`,
       };
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':

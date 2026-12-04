@@ -436,10 +436,13 @@ export const AuthSubscriptionProvider: React.FC<{ children: React.ReactNode }> =
         projectId: firebaseConfigStatus.projectId,
       });
 
-      // Automatically fall back to redirect when browser blocks popups or environment disallows popups
+      // Automatically fall back to redirect only at top-level window (not inside an iframe)
+      const isTopLevelWindow =
+        typeof window !== 'undefined' && window.self === window.top;
       if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment')
       ) {
         await signInWithRedirect(auth, googleProvider);
         return;

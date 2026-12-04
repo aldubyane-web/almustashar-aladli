@@ -7,12 +7,19 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(({command, mode}) => {
   const env = loadEnv(mode, '.', '');
-  const geminiApiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+  const geminiApiKey = (
+    env.GEMINI_API_KEY ||
+    env.VITE_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    ''
+  ).trim();
 
   return {
     base: command === 'build' ? './' : '/',
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(geminiApiKey),
+      __APP_GEMINI_API_KEY__: JSON.stringify(geminiApiKey),
     },
     build: {
       chunkSizeWarningLimit: 6000,
@@ -70,7 +77,7 @@ export default defineConfig(({command, mode}) => {
           'privacy.html',
         ],
         workbox: {
-          cacheId: 'almustashar-aladli-v2',
+          cacheId: 'almustashar-aladli-v4',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
