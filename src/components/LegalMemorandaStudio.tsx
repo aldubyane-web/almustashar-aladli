@@ -505,7 +505,7 @@ export const LegalMemorandaStudio: React.FC<LegalMemorandaStudioProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                 onChange={handleUploadDeedInStudio}
                 className="hidden"
               />

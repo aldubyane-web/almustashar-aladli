@@ -47,7 +47,19 @@ export function cleanJudicialText(rawText: string): string {
 }
 
 /**
- * Formats plain/markdown legal text into structured HTML paragraphs and headings
+ * Escape raw HTML entities to prevent HTML/script injection when writing to print iframe or Word export
+ */
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Formats plain/markdown legal text into structured, HTML-safe paragraphs and headings
  */
 function formatContentToHtml(content: string): string {
   const cleaned = cleanJudicialText(content);
@@ -55,47 +67,48 @@ function formatContentToHtml(content: string): string {
   return cleaned
     .split(/\n\s*\n/)
     .map((block) => {
-      let trimmed = block.trim();
-      if (!trimmed) return '';
+      const rawTrimmed = block.trim();
+      if (!rawTrimmed) return '';
 
-      // Clean inline bold markers (**text** -> <strong>text</strong>)
-      trimmed = trimmed.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-      trimmed = trimmed.replace(/\*(.*?)\*/g, '<em>$1</em>');
+      // Escape all raw HTML first before applying safe inline formatting tags
+      let safe = escapeHtml(rawTrimmed);
+      safe = safe.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+      safe = safe.replace(/\*(.*?)\*/g, '<em>$1</em>');
 
       // Check if paragraph is an official legal heading
       const isHeading =
-        trimmed.startsWith('الموضوع:') ||
-        trimmed.startsWith('أولاً:') ||
-        trimmed.startsWith('ثانياً:') ||
-        trimmed.startsWith('ثالثاً:') ||
-        trimmed.startsWith('رابعاً:') ||
-        trimmed.startsWith('خامساً:') ||
-        trimmed.startsWith('أصحاب الفضيلة') ||
-        trimmed.startsWith('الطلبات:') ||
-        trimmed.startsWith('أسباب الطعن:') ||
-        trimmed.startsWith('أسباب ومطاعن') ||
-        trimmed.startsWith('الدفوع الشكلية') ||
-        trimmed.startsWith('الدفوع الموضوعية') ||
-        trimmed.startsWith('وقائع الدعوى:');
+        rawTrimmed.startsWith('الموضوع:') ||
+        rawTrimmed.startsWith('أولاً:') ||
+        rawTrimmed.startsWith('ثانياً:') ||
+        rawTrimmed.startsWith('ثالثاً:') ||
+        rawTrimmed.startsWith('رابعاً:') ||
+        rawTrimmed.startsWith('خامساً:') ||
+        rawTrimmed.startsWith('أصحاب الفضيلة') ||
+        rawTrimmed.startsWith('الطلبات:') ||
+        rawTrimmed.startsWith('أسباب الطعن:') ||
+        rawTrimmed.startsWith('أسباب ومطاعن') ||
+        rawTrimmed.startsWith('الدفوع الشكلية') ||
+        rawTrimmed.startsWith('الدفوع الموضوعية') ||
+        rawTrimmed.startsWith('وقائع الدعوى:');
 
       if (isHeading) {
-        const formatted = trimmed.replace(/\n/g, '<br/>');
+        const formatted = safe.replace(/\n/g, '<br/>');
         return `<p class="legal-heading">${formatted}</p>`;
       }
 
       // Check for closing / signature block
       if (
-        trimmed.includes('والله يحفظكم') ||
-        trimmed.includes('مقدمه/') ||
-        trimmed.includes('مقدمه:') ||
-        trimmed.includes('التوقيع:') ||
-        trimmed.includes('والله الموفق')
+        rawTrimmed.includes('والله يحفظكم') ||
+        rawTrimmed.includes('مقدمه/') ||
+        rawTrimmed.includes('مقدمه:') ||
+        rawTrimmed.includes('التوقيع:') ||
+        rawTrimmed.includes('والله الموفق')
       ) {
-        const formatted = trimmed.replace(/\n/g, '<br/>');
+        const formatted = safe.replace(/\n/g, '<br/>');
         return `<div class="signature-block">${formatted}</div>`;
       }
 
-      const formatted = trimmed.replace(/\n/g, '<br/>');
+      const formatted = safe.replace(/\n/g, '<br/>');
       return `<p class="legal-paragraph">${formatted}</p>`;
     })
     .filter(Boolean)
@@ -116,6 +129,12 @@ function buildOfficialDocumentHtml(options: JudicialDocOptions, isForWord = fals
     appellantName = 'المستأنف / المدعى عليه',
   } = options;
 
+  const safeTitle = escapeHtml(title);
+  const safeCourtName = escapeHtml(courtName);
+  const safeCaseNumber = escapeHtml(caseNumber);
+  const safeParties = parties ? escapeHtml(parties) : '';
+  const safeDate = escapeHtml(date);
+  const safeAppellantName = escapeHtml(appellantName);
   const formattedBody = formatContentToHtml(content);
 
   return `<!DOCTYPE html>
@@ -126,7 +145,7 @@ function buildOfficialDocumentHtml(options: JudicialDocOptions, isForWord = fals
   }>
 <head>
   <meta charset="utf-8">
-  <title>${title}</title>
+  <title>${safeTitle}</title>
   ${
     isForWord
       ? `<!--[if gte mso 9]>
@@ -272,15 +291,15 @@ function buildOfficialDocumentHtml(options: JudicialDocOptions, isForWord = fals
           <td style="width: 50%;">
             <div class="app-title">⚖️ منصة المستشار العدلي الذكي للأنظمة السعودية</div>
             <div style="font-size: 11.5pt; color: #444444; margin-top: 2pt;">
-              المحكمة الموجه إليها: <strong>${courtName}</strong>
+              المحكمة الموجه إليها: <strong>${safeCourtName}</strong>
             </div>
-            ${parties ? `<div style="font-size: 11pt; color: #555555; margin-top: 2pt;"><strong>الأطراف:</strong> ${parties}</div>` : ''}
+            ${safeParties ? `<div style="font-size: 11pt; color: #555555; margin-top: 2pt;"><strong>الأطراف:</strong> ${safeParties}</div>` : ''}
           </td>
           <td style="width: 50%; text-align: left;">
             <div class="case-meta">
-              <div><strong>رقم القضية / الصك:</strong> ${caseNumber}</div>
-              <div><strong>المستأنف / مقدم الدفع:</strong> ${appellantName}</div>
-              <div><strong>تاريخ التحرير:</strong> ${date}</div>
+              <div><strong>رقم القضية / الصك:</strong> ${safeCaseNumber}</div>
+              <div><strong>المستأنف / مقدم الدفع:</strong> ${safeAppellantName}</div>
+              <div><strong>تاريخ التحرير:</strong> ${safeDate}</div>
             </div>
           </td>
         </tr>

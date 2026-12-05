@@ -44,9 +44,21 @@ function getAllowedCorsOrigins(): Set<string> {
   return allowed;
 }
 
+function redactSecretPatterns(text: string): string {
+  return String(text || '').replace(
+    /(?:AIza[0-9A-Za-z_-]{8,}|AQ\.[0-9A-Za-z_.-]{8,})/g,
+    '[REDACTED_KEY]'
+  );
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '50mb' }));
 
   const allowedOrigins = getAllowedCorsOrigins();
@@ -188,12 +200,12 @@ async function startServer() {
         modelAttempted: outcome.modelAttempted,
       });
     } catch (err: any) {
-      const message = String(err?.message || err || 'Unexpected server error');
-      console.error('[API /api/gemini/chat Unhandled Error]', message);
+      const safeMessage = redactSecretPatterns(String(err?.message || 'Unexpected server error'));
+      console.error('[API /api/gemini/chat Unhandled Error]', safeMessage);
       res.status(502).json({
         reply: null,
         errorCode: 'SERVER_ERROR',
-        errorMessage: message,
+        errorMessage: 'Unexpected server error while processing consultation request.',
       });
     }
   });

@@ -224,7 +224,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-nowrap overflow-x-auto no-scrollbar -mx-4 px-4 pb-1 md:mx-0 md:px-0 md:pb-0 md:flex-wrap md:overflow-visible [&>button]:shrink-0 [&>button]:whitespace-nowrap">
           {onOpenDeedAnalyzer && (
             <button
               onClick={onOpenDeedAnalyzer}

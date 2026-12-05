@@ -189,16 +189,21 @@ async function readFileAsBase64(file: File): Promise<{ base64: string; mimeType:
         const canvas = document.createElement('canvas');
         canvas.width = targetW;
         canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, targetW, targetH);
-          ctx.drawImage(img, 0, 0, targetW, targetH);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-          const optimizedBase64 = dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] : '';
-          if (optimizedBase64 && optimizedBase64.length > 0) {
-            return { base64: optimizedBase64, mimeType: 'image/jpeg' };
+        try {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
+            ctx.drawImage(img, 0, 0, targetW, targetH);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+            const optimizedBase64 = dataUrl.includes(';base64,') ? dataUrl.split(';base64,')[1] : '';
+            if (optimizedBase64 && optimizedBase64.length > 0) {
+              return { base64: optimizedBase64, mimeType: 'image/jpeg' };
+            }
           }
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
       } finally {
         URL.revokeObjectURL(objectUrl);

@@ -503,7 +503,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
 
   return (
     <div
-      className="bg-slate-900/90 border border-slate-800 rounded-2xl shadow-xl flex flex-col h-[700px] overflow-hidden"
+      className="bg-slate-900/90 border border-slate-800 rounded-2xl shadow-xl flex flex-col h-[calc(100dvh-200px)] min-h-[460px] max-h-[760px] sm:h-[700px] overflow-hidden"
       dir="rtl"
     >
       {/* Active Case Context Bar (Compact top bar when linked to a deed or case) */}

@@ -60,6 +60,7 @@ export const CaseInputCard: React.FC<CaseInputCardProps> = ({ onAnalyze, isLoadi
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -69,12 +70,24 @@ export const CaseInputCard: React.FC<CaseInputCardProps> = ({ onAnalyze, isLoadi
       return;
     }
 
+    const MAX_FILE_SIZE_BYTES = 35 * 1024 * 1024;
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      setInlineError('الحد الأقصى لحجم الملف هو 35 ميغابايت لضمان استقرار القراءة على الجوال.');
+      return;
+    }
+
     setInlineError(null);
     setImageMimeType(isPdf ? 'application/pdf' : file.type);
     setUploadedFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
       setImagePreview(reader.result as string);
+    };
+    reader.onerror = () => {
+      setImagePreview(null);
+      setImageMimeType('');
+      setUploadedFileName('');
+      setInlineError('تعذرت قراءة الملف المختار. يُرجى إعادة المحاولة أو اختيار ملف آخر.');
     };
     reader.readAsDataURL(file);
   };

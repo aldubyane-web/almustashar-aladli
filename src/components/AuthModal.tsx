@@ -169,7 +169,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onOpenPrivacyPolicy }) => 
     try {
       await signInWithGoogle();
     } catch (err: any) {
-      console.error('[AuthModal] Google sign-in error:', err);
+      console.error('[AuthModal] Google sign-in error:', { code: err?.code, name: err?.name });
       setErrorState(mapAuthErrorToArabic(err));
     } finally {
       setIsGoogleLoading(false);
@@ -184,7 +184,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onOpenPrivacyPolicy }) => 
     try {
       await signInWithGoogleRedirect();
     } catch (err: any) {
-      console.error('[AuthModal] Google redirect sign-in error:', err);
+      console.error('[AuthModal] Google redirect sign-in error:', { code: err?.code, name: err?.name });
       setInfoMsg(null);
       setErrorState(mapAuthErrorToArabic(err));
       setIsGoogleLoading(false);
@@ -231,7 +231,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onOpenPrivacyPolicy }) => 
         setInfoMsg('تم إنشاء حسابك بنجاح، وتم إرسال رابط تفعيل إلى بريدك الإلكتروني.');
       }
     } catch (err: any) {
-      console.error('[AuthModal] Email auth error:', err);
+      console.error('[AuthModal] Email auth error:', { code: err?.code, name: err?.name });
       setErrorState(mapAuthErrorToArabic(err));
     } finally {
       setIsSubmitting(false);

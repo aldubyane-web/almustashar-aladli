@@ -51,8 +51,10 @@ import {
 } from './clientDeedAnalyzer';
 import {
   analyzeDeedDirectInBrowser,
+  analyzeGeneralDocumentDirectInBrowser,
   chatWithJudicialConsultantDirectInBrowser,
   draftLegalMemoDirectInBrowser,
+  expandDeedDetailsDirectInBrowser,
   generatePlainLegalTextDirectInBrowser,
   getBrowserGeminiApiKey,
   isStaticHostOrigin,
@@ -533,6 +535,24 @@ export async function analyzeJudgmentDeedClient(params: {
     }
   }
 
+  if (serverRes?.errorCode === 'NO_BROWSER_GEMINI_KEY') {
+    throw new Error(
+      'مفتاح خدمة الذكاء الاصطناعي غير مضبوط في هذه النسخة المنشورة. يمكنك حالياً تحليل ملفات PDF الإلكترونية من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+    );
+  }
+
+  if (serverRes?.errorCode === 'HTTP_REFERRER_BLOCKED') {
+    throw new Error(
+      'قيود النطاق على مفتاح الخدمة تمنع الاتصال حالياً (403 / HTTP_REFERRER_BLOCKED). يُرجى السماح بالنطاق الحالي في إعدادات المفتاح أو استخدام خيار «لصق نص الصك» مؤقتاً (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+    );
+  }
+
+  if (serverRes?.errorCode === 'API_KEY_LEAKED_REVOKED') {
+    throw new Error(
+      'مفتاح خدمة الذكاء الاصطناعي الحالي موقوف أو مرفوض. يُرجى تحديث المفتاح في إعدادات النشر أو استخدام خيار «لصق نص الصك» مؤقتاً (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+    );
+  }
+
   if (serverRes?.errorCode === 'SERVICE_DISABLED') {
     throw new Error(
       'خدمة الذكاء الاصطناعي غير مفعّلة على المشروع المرتبط بمفتاح الخدمة (403 / SERVICE_DISABLED). يمكنك حالياً تحليل ملفات PDF الإلكترونية من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
@@ -541,7 +561,7 @@ export async function analyzeJudgmentDeedClient(params: {
 
   if (serverRes?.errorCode === 'AUTH_ERROR') {
     throw new Error(
-      'تعذر الاتصال بمحرك الذكاء الاصطناعي لقراءة الصك المصوّر (403 / API_KEY_INVALID). يمكنك رفع ملف PDF إلكتروني من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+      'تعذر الاتصال بمحرك الذكاء الاصطناعي لقراءة الصك المصوّر بسبب خطأ في المصادقة (401/403). يمكنك رفع ملف PDF إلكتروني من ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
     );
   }
 
@@ -558,7 +578,7 @@ export async function analyzeJudgmentDeedClient(params: {
   }
 
   throw new Error(
-    'تعذر قراءة صورة الصك عبر الخادم حالياً. يمكنك رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
+    'تعذر قراءة صورة الصك عبر محرك الذكاء الاصطناعي حالياً. يمكنك رفع ملف PDF الإلكتروني الصادر من منصة ناجز أو استخدام خيار «لصق نص الصك» مباشرة (لم تُحتسب هذه المحاولة من تجربتك المجانية).'
   );
 }
 
@@ -630,14 +650,19 @@ export async function expandDeedDetailsClient(params: {
     الاستئناف_والنقض: deedResult?.الاستئناف_والنقض,
   };
 
-  const serverRes = await postGeminiApi<{ parsed: Record<string, any> | null }>(
-    '/api/gemini/expand-deed',
-    {
-      compactContext,
-      mode,
-      userPartyRole: resolvedRole,
-    }
-  );
+  const serverRes = shouldUseDirectBrowserGemini()
+    ? {
+        parsed: await expandDeedDetailsDirectInBrowser({
+          compactContext,
+          mode,
+          userPartyRole: resolvedRole,
+        }),
+      }
+    : await postGeminiApi<{ parsed: Record<string, any> | null }>('/api/gemini/expand-deed', {
+        compactContext,
+        mode,
+        userPartyRole: resolvedRole,
+      });
 
   const parsed = serverRes?.parsed;
   if (parsed && typeof parsed === 'object') {
@@ -707,10 +732,12 @@ export async function analyzeGeneralDocumentClient(payload: {
   fileName?: string;
   caseFocus?: string;
 }): Promise<AnalysisResult> {
-  const serverRes = await postGeminiApi<{ parsed: Record<string, any> | null }>(
-    '/api/gemini/analyze-document',
-    payload
-  );
+  const serverRes = shouldUseDirectBrowserGemini()
+    ? { parsed: await analyzeGeneralDocumentDirectInBrowser(payload) }
+    : await postGeminiApi<{ parsed: Record<string, any> | null }>(
+        '/api/gemini/analyze-document',
+        payload
+      );
 
   if (serverRes?.parsed && typeof serverRes.parsed === 'object') {
     return normalizeAnalysisResult(serverRes.parsed);

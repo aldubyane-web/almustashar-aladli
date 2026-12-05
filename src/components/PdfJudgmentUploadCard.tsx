@@ -78,8 +78,8 @@ export const PdfJudgmentUploadCard: React.FC<PdfJudgmentUploadCardProps> = ({
 أفهمت الدائرة الحاضرين بأن هذا الحكم ابتدائي، وأن الميعاد النظامي للاعتراض بطلب الاستئناف هو (30) ثلاثون يوماً تبدأ من اليوم التالي لتسليم صورة صك الحكم عبر بوابة ناجز القضائية، وإذا انقضت المدة دون تقديم لائحة الاعتراض سقط الحق في الاستئناف واكتسب الحكم الصفة القطعية طبقاً للمادة (187) من نظام المرافعات الشرعية والمادة (79) من نظام المحاكم التجارية. وبذلك رفعت الجلسة.`;
 
   const handleFile = (file: File) => {
-    if (file.size > 50 * 1024 * 1024) {
-      setUploadError('الحد الأقصى لحجم ملف صك الحكم هو 50 ميغابايت');
+    if (file.size > 35 * 1024 * 1024) {
+      setUploadError('الحد الأقصى لحجم ملف صك الحكم هو 35 ميغابايت لضمان استقرار القراءة على الجوال');
       return;
     }
 
@@ -89,6 +89,11 @@ export const PdfJudgmentUploadCard: React.FC<PdfJudgmentUploadCardProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       setFileBase64(reader.result as string);
+    };
+    reader.onerror = () => {
+      setSelectedFile(null);
+      setFileBase64(null);
+      setUploadError('تعذرت قراءة الملف المختار. يُرجى التأكد من سلامة الملف وإعادة المحاولة.');
     };
     reader.readAsDataURL(file);
   };
@@ -300,7 +305,7 @@ export const PdfJudgmentUploadCard: React.FC<PdfJudgmentUploadCardProps> = ({
                     اسحب وأفلت ملف صك الحكم (PDF أو صورة JPG/PNG) هنا، أو اضغط للاستعراض
                   </p>
                   <p className="text-xs text-slate-400">
-                    يدعم ملفات PDF والصور الصادرة عن المحاكم وبوابة ناجز والماسح الضوئي حتى 50 ميغابايت
+                    يدعم ملفات PDF والصور الصادرة عن المحاكم وبوابة ناجز والماسح الضوئي حتى 35 ميغابايت
                   </p>
                 </div>
 

@@ -898,3 +898,108 @@ export async function generatePlainLegalTextDirectInBrowser(
   });
   return res.text;
 }
+
+/**
+ * توسيع تفاصيل التسبيب أو ملاحظات ما بعد المدة مباشرة عبر Gemini في الاستضافة الثابتة
+ */
+export async function expandDeedDetailsDirectInBrowser(params: {
+  compactContext: Record<string, any>;
+  mode: 'post_deadline_deep' | 'reasoning_deep';
+  userPartyRole?: UserPartyRole;
+}): Promise<Record<string, any> | null> {
+  const resolvedRole = normalizeUserPartyRole(params.userPartyRole);
+  const roleGuidance = buildPartyRoleGuidance(resolvedRole);
+  const today = getTodaySaudiDates();
+
+  const prompt =
+    params.mode === 'reasoning_deep'
+      ? `تاريخ اليوم: ${today.gregorianISO} (${today.hijriFormatted}).\n${roleGuidance}\n\nبناءً على بيانات الصك التالية فقط دون أي اختلاق، وسّع تحليل التسبيب القضائي والتوصيات العملية بالأولوية وأخرج JSON فقط بالبنية:\n{\n  "تحليل_التسبيب_القضائي": {\n    "سلامة_الاستدلال_بالمواد": "تقييم دقيق...",\n    "تقييم_تقارير_الخبرة": "تقييم دقيق...",\n    "نقاط_القوة_في_الحيثيات": ["..."],\n    "نقاط_الضعف_والثغرات": ["..."]\n  },\n  "التوصيات_العملية_بالاولوية": [\n    { "الترتيب": 1, "الاجراء": "...", "السبب_النظامي": "...", "التوقيت": "..." }\n  ]\n}\n\nبيانات الصك:\n${JSON.stringify(params.compactContext || {}, null, 2).slice(0, 26000)}`
+      : `تاريخ اليوم: ${today.gregorianISO} (${today.hijriFormatted}).\n${roleGuidance}\n\nبناءً على بيانات الصك التالية فقط دون أي اختلاق، قدّم ملاحظات استشارية معمقة ومخصصة لوضعه بعد اكتساب القطعية أو فوات المدة النظامية (تشمل التماس إعادة النظر، النقض أمام المحكمة العليا إن انطبق، التصحيح أو التفسير، والتسوية أو التنفيذ النظامي) وأخرج JSON فقط بالبنية:\n{\n  "العنوان": "ملاحظات استشارية بعد اكتساب القطعية / فوات مدة الاعتراض",\n  "ملخص_الوضع": "...",\n  "المسارات_البديلة": [\n    { "المسار": "...", "السند_النظامي": "...", "مدى_الملاءمة": "...", "التوجيه_العملي": "..." }\n  ]\n}\n\nبيانات الصك:\n${JSON.stringify(params.compactContext || {}, null, 2).slice(0, 26000)}`;
+
+  const res = await generateContentDirectInBrowser({
+    contents: prompt,
+    systemInstruction: BROWSER_JUDICIAL_SYSTEM_INSTRUCTION,
+    responseMimeType: 'application/json',
+    preferredModel: HIGH_ACCURACY_MODEL,
+    zeroTemperature: true,
+  });
+
+  return res.text ? safeExtractJson(res.text) : null;
+}
+
+/**
+ * التحليل الشامل لمحاضر الضبط والنيابة وتفنيد صكوك الأحكام مباشرة عبر Gemini في الاستضافة الثابتة
+ */
+export async function analyzeGeneralDocumentDirectInBrowser(payload: {
+  documentText?: string;
+  documentType?: string;
+  imageBase64?: string;
+  fileBase64?: string;
+  mimeType?: string;
+  fileName?: string;
+  caseFocus?: string;
+}): Promise<Record<string, any> | null> {
+  const today = getTodaySaudiDates();
+  const docType = payload.documentType || 'وثيقة قضائية أو محضر ضبط';
+  const caseFocus = payload.caseFocus || 'تحليل شامل وتفنيد الإجراءات والأقوال والأدلة والمنطوق';
+
+  const parts: any[] = [];
+  const rawBase64 = payload.fileBase64 || payload.imageBase64;
+  if (rawBase64 && typeof rawBase64 === 'string' && rawBase64.trim().length > 40) {
+    const cleanBase64 = rawBase64.includes(';base64,') ? rawBase64.split(';base64,')[1] : rawBase64;
+    let effectiveMime = String(payload.mimeType || '').toLowerCase().trim();
+    if (effectiveMime === 'image/jpg') effectiveMime = 'image/jpeg';
+    if (!effectiveMime && payload.fileName) {
+      const lower = payload.fileName.toLowerCase();
+      if (lower.endsWith('.pdf')) effectiveMime = 'application/pdf';
+      else if (lower.endsWith('.png')) effectiveMime = 'image/png';
+      else if (lower.endsWith('.webp')) effectiveMime = 'image/webp';
+      else effectiveMime = 'image/jpeg';
+    }
+    if (!effectiveMime) effectiveMime = 'application/pdf';
+    parts.push({
+      inlineData: {
+        mimeType: effectiveMime,
+        data: cleanBase64.trim(),
+      },
+    });
+  }
+
+  const textBlock =
+    payload.documentText && payload.documentText.trim().length > 0
+      ? `\n\nنص المستند المرفق:\n"""\n${slicePreservingHeadAndTail(payload.documentText, 50000)}\n"""`
+      : '';
+
+  const prompt = `
+تاريخ اليوم المرجعي: ${today.gregorianISO} (${today.hijriFormatted}).
+نوع الوثيقة: ${docType}.
+محور التركيز المطلوب: ${caseFocus}.
+
+قم بفحص المستند المرفق بدقة حرفية تامة وفق الأنظمة السعودية السارية دون اختلاق أي وقائع أو أرقام أو مواد غير واردة، واستخرج تقريراً منظماً بصيغة JSON فقط يحتوي على الحقول الأساسية التالية:
+{
+  "caseSummary": "ملخص دقيق لوقائع المستند ومنطوقه وحالته النظامية",
+  "caseNumber": "رقم القضية أو الصك حرفياً كما ورد",
+  "caseDate": "تاريخ الصك أو المحضر حرفياً",
+  "jurisdiction": "المحكمة أو الجهة المختصة",
+  "parties": [{ "role": "الصفة", "name": "الاسم الكامل حرفياً", "idNumber": "الهوية/السجل إن وردت" }],
+  "chargesAndStatutes": [{ "charge": "الموضوع/المطالبة/التهمة", "statute": "النظام", "article": "المادة", "analysis": "التحليل" }],
+  "proceduralLegality": { "overallStatus": "سليم/ملاحظات إجرائية/بطلان محتمل", "summary": "ملخص", "proceduralViolations": [] },
+  "evidenceEvaluationUnderSaudiEvidenceLaw": [{ "evidenceItem": "الدليل", "type": "نوعه", "statutoryBasis": "السند في نظام الإثبات", "strength": "قوي/متوسط/ضعيف", "critique": "التقييم" }],
+  "testimonyComparison": [],
+  "defenseStrategy": { "formalDefenses": [], "substantiveDefenses": [], "recommendations": [] },
+  "unclearOrMissingElements": [],
+  "disclaimer": "هذا التحليل استرشادي ومخصص للدراسة والمساندة الفنية ولا يغني عن مراجعة محامٍ مرخص."
+}${textBlock}`.trim();
+
+  parts.push({ text: prompt });
+
+  const res = await generateContentDirectInBrowser({
+    contents: { parts },
+    systemInstruction: DEED_ANALYSIS_SYSTEM_PROMPT,
+    responseMimeType: 'application/json',
+    preferredModel: HIGH_ACCURACY_MODEL,
+    zeroTemperature: true,
+  });
+
+  return res.text ? safeExtractJson(res.text) : null;
+}
