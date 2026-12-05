@@ -1,0 +1,645 @@
+/**
+ * عميل Gemini المباشر من المتصفح للاستضافة الثابتة المستقلة (مثل GitHub Pages على advisor.alzubyani.com)
+ * يُفعّل فقط عندما لا يوجد خادم خلفي (VITE_API_BASE_URL غير معرّف) ويتوفر مفتاح VITE_GEMINI_API_KEY.
+ */
+
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  buildDeedAnalysisUserPrompt,
+  buildPartyRoleGuidance,
+  DEED_ANALYSIS_SYSTEM_PROMPT,
+  HIGH_ACCURACY_FLASH_MODEL,
+  HIGH_ACCURACY_MODEL,
+  HIGH_ACCURACY_MODEL_CONFIG,
+  normalizeUserPartyRole,
+} from '../../prompt.js';
+import { ActiveDeedChatContext, AnalysisResult, UserPartyRole } from '../types/legal';
+import { getTodaySaudiDates, MISSING_DATA_PLACEHOLDER } from './saudiDeadlineChecker';
+
+const EXTERNAL_FALLBACK_MODEL = 'gemini-2.5-flash';
+let isBrowserPrimaryQuotaExhausted = false;
+
+function sanitizeBrowserGeminiKey(raw: string | undefined): string {
+  if (!raw) return '';
+  const exact = raw.match(/(?:AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_.-]{20,})/);
+  if (exact) return exact[0];
+  const firstLine =
+    raw
+      .replace(/\r/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[`'"]/g, '').trim())
+      .find((line) => line.length > 0 && !line.startsWith('```')) || '';
+  if (
+    firstLine.length > 10 &&
+    firstLine !== 'dummy-fallback-key' &&
+    firstLine !== 'MY_GEMINI_API_KEY' &&
+    !/\s/.test(firstLine)
+  ) {
+    return firstLine;
+  }
+  return '';
+}
+
+function redactSensitiveKey(text: string): string {
+  return String(text || '').replace(
+    /(?:AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_.-]{10,})/g,
+    '[REDACTED_KEY]'
+  );
+}
+
+export function getBrowserGeminiApiKey(): string {
+  const env = (import.meta as any).env || {};
+  return sanitizeBrowserGeminiKey(env.VITE_GEMINI_API_KEY || env.GEMINI_API_KEY);
+}
+
+export function isStaticHostOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'advisor.alzubyani.com' ||
+    host === 'www.advisor.alzubyani.com' ||
+    host.endsWith('.github.io') ||
+    host.endsWith('.pages.dev')
+  );
+}
+
+function createBrowserGeminiClient(): GoogleGenAI | null {
+  const apiKey = getBrowserGeminiApiKey();
+  if (!apiKey) return null;
+  return new GoogleGenAI({ apiKey });
+}
+
+function buildBrowserModelConfig(
+  model: string,
+  options: {
+    systemInstruction?: string;
+    responseMimeType?: string;
+    thinkingLevel?: ThinkingLevel;
+    zeroTemperature?: boolean;
+  }
+): Record<string, any> {
+  const config: Record<string, any> = {};
+  if (options.systemInstruction) config.systemInstruction = options.systemInstruction;
+  if (options.responseMimeType) config.responseMimeType = options.responseMimeType;
+
+  const isGemini4Series = model.startsWith('gemini-4-');
+  if (isGemini4Series) {
+    config.seed = 42;
+    if (options.thinkingLevel) {
+      config.thinkingConfig = { thinkingLevel: options.thinkingLevel };
+    }
+  } else if (options.zeroTemperature) {
+    config.temperature = HIGH_ACCURACY_MODEL_CONFIG.temperature;
+    config.topP = HIGH_ACCURACY_MODEL_CONFIG.topP;
+  }
+
+  return config;
+}
+
+function extractResponseText(response: any): string {
+  if (!response) return '';
+  try {
+    const direct = response.text;
+    if (typeof direct === 'string' && direct.trim()) {
+      return direct.trim();
+    }
+  } catch {
+    // Fallback to candidate parts
+  }
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    const collected = parts
+      .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
+      .map((p: any) => p.text)
+      .join('\n')
+      .trim();
+    if (collected) return collected;
+  }
+  return '';
+}
+
+function safeExtractJson(raw: string): Record<string, any> | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function classifyBrowserGeminiError(err: any): { errorCode: string; errorMessage: string } {
+  const rawMessage = redactSensitiveKey(String(err?.message || err || 'Unknown Gemini API error'));
+  const lower = rawMessage.toLowerCase();
+
+  if (lower.includes('no_browser_gemini_key')) {
+    return {
+      errorCode: 'NO_BROWSER_GEMINI_KEY',
+      errorMessage:
+        'VITE_GEMINI_API_KEY is missing from the static build. Configure GEMINI_API_KEY or VITE_GEMINI_API_KEY in GitHub Secrets and re-run the GitHub Pages workflow.',
+    };
+  }
+  if (lower.includes('service_disabled') || lower.includes('aiplatform.googleapis.com')) {
+    return { errorCode: 'SERVICE_DISABLED', errorMessage: rawMessage };
+  }
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('403') ||
+    lower.includes('401')
+  ) {
+    return { errorCode: 'AUTH_ERROR', errorMessage: rawMessage };
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return { errorCode: 'QUOTA_EXHAUSTED', errorMessage: rawMessage };
+  }
+  if (lower.includes('404') || lower.includes('not_found') || lower.includes('is not found')) {
+    return { errorCode: 'MODEL_NOT_FOUND', errorMessage: rawMessage };
+  }
+  return {
+    errorCode: String(err?.code || err?.status || 'AI_ERROR'),
+    errorMessage: rawMessage,
+  };
+}
+
+function isFatalAuthError(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('service_disabled')
+  );
+}
+
+export async function generateContentDirectInBrowser(options: {
+  contents: any;
+  systemInstruction?: string;
+  responseMimeType?: string;
+  preferredModel?: string;
+  zeroTemperature?: boolean;
+}): Promise<{ text: string | null; modelUsed?: string; errorCode?: string; errorMessage?: string }> {
+  const client = createBrowserGeminiClient();
+  if (!client) {
+    const err = classifyBrowserGeminiError(new Error('NO_BROWSER_GEMINI_KEY'));
+    console.error('[DirectGemini Browser Error]', err);
+    return { text: null, ...err };
+  }
+
+  const primaryModel =
+    options.preferredModel ||
+    (isBrowserPrimaryQuotaExhausted ? HIGH_ACCURACY_FLASH_MODEL : HIGH_ACCURACY_MODEL);
+
+  const attemptModels: string[] = [];
+  const pushUnique = (m: string) => {
+    if (m && !attemptModels.includes(m)) attemptModels.push(m);
+  };
+  pushUnique(primaryModel);
+  pushUnique(HIGH_ACCURACY_MODEL);
+  pushUnique(HIGH_ACCURACY_FLASH_MODEL);
+  pushUnique(EXTERNAL_FALLBACK_MODEL);
+
+  let lastErr: any = null;
+  let lastModel = primaryModel;
+
+  for (const model of attemptModels) {
+    lastModel = model;
+    try {
+      const config = buildBrowserModelConfig(model, {
+        systemInstruction: options.systemInstruction,
+        responseMimeType: options.responseMimeType,
+        zeroTemperature: options.zeroTemperature ?? false,
+        thinkingLevel: model === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : undefined,
+      });
+
+      const res: any = await client.models.generateContent({
+        model,
+        contents: options.contents,
+        config,
+      });
+
+      const txt = extractResponseText(res);
+      if (txt) {
+        return { text: txt, modelUsed: model };
+      }
+      throw new Error(`Empty response from model ${model}`);
+    } catch (err: any) {
+      lastErr = err;
+      const errMsg = redactSensitiveKey(String(err?.message || err));
+      console.error('[DirectGemini Model Attempt Failed]', {
+        model,
+        status: err?.status || err?.code || 'unknown',
+        message: errMsg.slice(0, 500),
+      });
+
+      if (
+        (errMsg.includes('429') ||
+          errMsg.includes('quota') ||
+          errMsg.includes('RESOURCE_EXHAUSTED')) &&
+        model === HIGH_ACCURACY_MODEL
+      ) {
+        isBrowserPrimaryQuotaExhausted = true;
+      }
+
+      if (isFatalAuthError(errMsg)) {
+        break;
+      }
+    }
+  }
+
+  const classified = classifyBrowserGeminiError(lastErr);
+  console.error('[DirectGemini All Models Failed]', {
+    attemptedModels: attemptModels,
+    lastModel,
+    ...classified,
+  });
+
+  return {
+    text: null,
+    modelUsed: lastModel,
+    ...classified,
+  };
+}
+
+function slicePreservingHeadAndTail(text: string, maxChars: number): string {
+  const cleaned = String(text || '').trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  const headSize = Math.floor(maxChars * 0.6);
+  const tailSize = maxChars - headSize;
+  return `${cleaned.slice(0, headSize)}\n\n[... تم اختصار منتصف النص للحفاظ على البداية والنهاية الكاملتين ...]\n\n${cleaned.slice(-tailSize)}`;
+}
+
+function detectFinalityForBrowserChat(
+  deedContext?: ActiveDeedChatContext | null,
+  analysis?: AnalysisResult | null
+): boolean {
+  if (deedContext?.isFinalOrDeadlineExceeded) return true;
+  const dl = deedContext?.structuredAnalysis?.فحص_مدد_الاعتراض;
+  if (dl?.isFinalByText || dl?.isDeadlineExceeded || dl?.isSupremeCourtFinal) return true;
+  const explicitFlag = String(deedContext?.structuredAnalysis?.هل_الحكم_نهائي || '');
+  if (/^\s*نعم\b/u.test(explicitFlag) && !/غير\s+نهائي|لم\s+يكتسب/u.test(explicitFlag)) return true;
+
+  const combined = [
+    deedContext?.deadlineStatusLabel,
+    deedContext?.structuredAnalysis?.حالة_الصيغة_التنفيذية,
+    deedContext?.structuredAnalysis?.الصفة_النهائية,
+    deedContext?.structuredAnalysis?.الموقف_النظامي_الراهن?.الحالة,
+    deedContext?.deedFullText ? String(deedContext.deedFullText).slice(-4000) : '',
+    analysis?.detailedDeed?.currentStanding?.status,
+    analysis?.detailedDeed?.verdict?.executability,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const stripped = combined.replace(
+    /(?:غير\s+نهائي|ليس\s+نهائي(?:اً)?|غير\s+قطعي|لم\s+يكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية)|لم\s+تكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية))/gu,
+    ' '
+  );
+
+  return /اكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|اكتسبت\s+(?:الصفة\s+)?(?:النهائية|القطعية)|مكتسب(?:ة)?\s+(?:لل)?قطعية|أصبح\s+(?:الحكم\s+)?نهائياً|حاز\s+قوة\s+الأمر\s+المقضي|بمضي\s+المدة|بمضي\s+مدة\s+الاعتراض|فوات\s+مدة\s+الاعتراض|الصيغة\s+التنفيذية|يُطلب\s+من\s+كافة\s+الوزارات|يطلب\s+من\s+كافة\s+الوزارات|واجب\s+النفاذ|واجب\s+التنفيذ|حكم\s+نهائي|نهائي\s+بات|المحكمة\s+العليا/u.test(
+    stripped
+  );
+}
+
+const BROWSER_JUDICIAL_SYSTEM_INSTRUCTION = `
+أنت مستشار ومحلل قانوني وقضائي سعودي رفيع المستوى، متخصص وخبير في الأنظمة العدلية والقضائية المعمول بها في المملكة العربية السعودية ومحاكم وزارة العدل والنيابة العامة (نظام المرافعات الشرعية، نظام الإجراءات الجزائية، نظام الإثبات م/43، نظام المعاملات المدنية، نظام المحاكم التجارية، نظام التنفيذ، نظام العمل، نظام الأحوال الشخصية).
+- التزم بالدقة الحرفية عند الإشارة لبيانات الصك المرفق (الأسماء الكاملة، أرقام الصك والقضية، التواريخ، المبالغ المالية، المنطوق حرفياً، وحالة القطعية).
+- لا تختلق وقائع أو مواد نظامية غير واردة في الصك، وفي حال عدم ورود معلومة اذكر ذلك بوضوح: "${MISSING_DATA_PLACEHOLDER}".
+`.trim();
+
+/**
+ * المحادثة التفاعلية المباشرة مع Gemini من المتصفح (للاستضافة الثابتة على GitHub Pages)
+ */
+export async function chatWithJudicialConsultantDirectInBrowser(params: {
+  messages: Array<{ role: 'user' | 'model'; text: string }>;
+  roleId: string;
+  modelChoice?: string;
+  userPartyRole?: UserPartyRole;
+  deedContext?: ActiveDeedChatContext | null;
+  analysis?: AnalysisResult | null;
+}): Promise<{
+  reply: string | null;
+  modelUsed?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  const { messages, roleId, modelChoice, deedContext, analysis } = params;
+  const resolvedPartyRole = normalizeUserPartyRole(
+    params.userPartyRole || deedContext?.userPartyRole
+  );
+  const partyRoleGuidance = buildPartyRoleGuidance(resolvedPartyRole);
+  const today = getTodaySaudiDates();
+  const isFinalJudgment = detectFinalityForBrowserChat(deedContext, analysis);
+
+  let specialistFocus =
+    'أنت مستشار قضائي وقانوني سعودي خبير في جميع الأنظمة العدلية (المرافعات الشرعية، الإجراءات الجزائية، الإثبات، المعاملات المدنية، المحاكم التجارية، العمل، الأحوال الشخصية، والتنفيذ).';
+  if (roleId === 'procedural_defense') {
+    specialistFocus =
+      'أنت مستشار متخصص في الدفوع الجزائية ومشروعية إجراءات الضبط الجنائي والاستيقاف والقبض والتفتيش ومدد التوقيف وفق نظام الإجراءات الجزائية السعودي، مع قدرتك الكاملة على الإجابة عن أي سؤال في سائر الأنظمة السعودية إذا كان الصك غير جزائي.';
+  } else if (roleId === 'evidence_law') {
+    specialistFocus =
+      'أنت خبير في نظام الإثبات السعودي (المرسوم الملكي م/43) وحجية الإقرار والدليل الرقمي والمحررات والشهود وتقارير الخبرة.';
+  } else if (roleId === 'prosecution_counsel') {
+    specialistFocus =
+      'أنت مستشار متخصص في التكييف النظامي وتقييم الأدلة وصياغة اللوائح والمذكرات القضائية وفق الأنظمة السعودية.';
+  }
+
+  const hasActiveDeed = Boolean(
+    deedContext &&
+      (deedContext.deedFullText ||
+        deedContext.structuredAnalysis ||
+        deedContext.textAnalysisSummary ||
+        deedContext.deedNumber ||
+        deedContext.caseNumber ||
+        deedContext.verbatimVerdict)
+  );
+
+  const finalityDirective = isFinalJudgment
+    ? `
+تنبيه قطعي ملزم بشأن حالة هذا الحكم:
+- الحكم المرفق في هذه الجلسة «نهائي / مكتسب للقطعية أو واجب التنفيذ» (أو انقضت مهلة استئنافه النظامية).
+- يُمنع منعاً باتاً اقتراح تقديم لائحة استئناف عادية أو ذكر مهلة (30 يوماً) أو (10 أيام) للاعتراض بالاستئناف وكأن الحكم ابتدائي لم يكتسب القطعية!
+- وجّه إجاباتك بوضوح وفق وضعه الفعلي كحكم نهائي/واجب التنفيذ، وناقش عند الحاجة المسارات النظامية الملائمة لما بعد القطعية فقط (مثل: التماس إعادة النظر عند تحقق إحدى الحالات الحصرية في المادة 200 مرافعات أو 204 إجراءات جزائية، طلب النقض أمام المحكمة العليا إذا كان الصك استئنافياً وضمن المهلة، طلب التصحيح أو التفسير للمواد 171-173 عند وجود خطأ مادي أو لبس في المنطوق، أو إجراءات التنفيذ / منازعة التنفيذ / التسوية والصلح التنفيذي عبر منصة تراضي).`
+    : `
+التوافق مع حالة الحكم والمدة:
+- راعِ دائماً درجة الحكم المذكورة في الصك (ابتدائي ضمن المدة / مستأنف / مكتسب القطعية / واجب التنفيذ) ولا تذكر مهلة الاستئناف (30 يوماً أو 10 أيام) إلا إذا كان الحكم ابتدائياً ولم يكتسب القطعية فعلاً.`;
+
+  const roleInstruction = `${BROWSER_JUDICIAL_SYSTEM_INSTRUCTION}
+
+${specialistFocus}
+تاريخ اليوم المرجعي: ${today.gregorianISO} ميلادي (الموافق ${today.hijriFormatted}).
+${partyRoleGuidance}
+${finalityDirective}
+
+أسلوب الحوار التفاعلي المباشر (قواعد صارمة ومُلزمة):
+1. حوار طبيعي حقيقي ومباشر (أخذ وعطاء): أجب مباشرةً على سؤال المستخدم الحالي بأسلوب استشاري عربي فصيح وواضح وودود، واستفد من سجل الرسائل السابقة في المحادثة لمتابعة النقاش وتعميقه دون تكرار ما سبق ذكره.
+2. يُحظر تماماً استخدام أي قالب نصي جامد أو متكرر: لا تكرر أبداً الهيكل الثابت («1. التكييف النظامي / 2. المرتكزات النظامية الإلزامية / 3. التوجيه الاستراتيجي الموصى به») كإجابة موحدة لكل سؤال؛ بل خصّص شكل الرد وطوله وتفصيله بحسب طبيعة سؤال المستخدم بالضبط (تحية أو سؤال قصير = رد لطيف ومباشر، سؤال تفصيلي = تحليل معمق، طلب صياغة مذكرة = مسودة قضائية متكاملة).
+3. القراءة الشاملة والدقة الحرفية للصك: اعتمد على نص الصك الكامل المرفق في الجلسة (الأطراف بأسمائهم الكاملة، رقم الصك والقضية، المحكمة والدائرة، الوقائع، الضبط، الأسباب، المنطوق حرفياً، المبالغ المالية، الصفة المختارة، وحالة القطعية). لا تختلق وقائع أو مواد نظامية غير موجودة.
+4. التكيف مع نوع القضية: إذا كانت القضية حقوقية أو تجارية أو مقاولات أو أحوال شخصية أو عمالية، فلا تخلطها بمواد «نظام الإجراءات الجزائية» أو «القبض والتفتيش» إلا إذا سأل المستخدم عنها صراحة.
+5. نقطة متابعة ذكية عند الحاجة: في ختام ردك (متى كان ذلك مفيداً لاستكمال الصورة أو مساعدة المستخدم خطوة بخطوة)، اطرح سؤالاً واحداً محدداً ومفيداً أو اقترح خطوة تالية عملية مرتبطة بسؤاله ووقائع صكه، دون إطالة مفتعلة.
+6. عند طلب صياغة أو تعديل مذكرة أو لائحة أو رد: صُغها مباشرة بصياغة قضائية سعودية رصينة وجاهزة للنسخ ومبنية حصراً على وقائع الصك وحالته النظامية الفعلية، مع تذييلها بتنبيه موجز بضرورة مراجعة محامٍ مرخص قبل التقديم الرسمي.`;
+
+  const formattedContents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
+  if (hasActiveDeed && deedContext) {
+    const deedSections: string[] = [
+      `[بيانات الصك والقضية النشطة في هذه المحادثة — مرجعك الأساسي الحرفي]:`,
+      `- الصفة المختارة للمستخدم: ${
+        resolvedPartyRole === 'plaintiff'
+          ? 'المدّعي'
+          : resolvedPartyRole === 'defendant'
+            ? 'المدّعى عليه'
+            : 'غير محدد (توجيه متوازن)'
+      }`,
+      `- هل الحكم نهائي/مكتسب القطعية أو متجاوز لمدة الاستئناف: ${
+        isFinalJudgment
+          ? 'نعم — حكم نهائي / مكتسب القطعية أو واجب التنفيذ'
+          : 'لم يثبت اكتساب القطعية بعد (راجع التفاصيل أدناه)'
+      }`,
+    ];
+    if (deedContext.deedNumber) deedSections.push(`- رقم الصك: ${deedContext.deedNumber}`);
+    if (deedContext.caseNumber) deedSections.push(`- رقم القضية: ${deedContext.caseNumber}`);
+    if (deedContext.courtName) deedSections.push(`- المحكمة: ${deedContext.courtName}`);
+    if (deedContext.circuitName) deedSections.push(`- الدائرة القضائية: ${deedContext.circuitName}`);
+    if (deedContext.caseType) deedSections.push(`- نوع القضية: ${deedContext.caseType}`);
+    if (deedContext.hijriDate) deedSections.push(`- تاريخ الصك الهجري: ${deedContext.hijriDate}`);
+    if (deedContext.plaintiff) deedSections.push(`- المدّعي: ${deedContext.plaintiff}`);
+    if (deedContext.defendant) deedSections.push(`- المدّعى عليه: ${deedContext.defendant}`);
+    if (deedContext.deadlineStatusLabel) {
+      deedSections.push(`- حالة المدة والقطعية: ${deedContext.deadlineStatusLabel}`);
+    }
+    if (deedContext.verbatimVerdict) {
+      deedSections.push(`\n[منطوق الحكم حرفياً]:\n${deedContext.verbatimVerdict}`);
+    }
+    if (deedContext.deedFullText) {
+      deedSections.push(
+        `\n[النص الكامل للصك / الوثيقة]:\n${slicePreservingHeadAndTail(String(deedContext.deedFullText), 42000)}`
+      );
+    }
+    if (deedContext.textAnalysisSummary) {
+      deedSections.push(
+        `\n[ملخص التحليل النصي للصك]:\n${slicePreservingHeadAndTail(String(deedContext.textAnalysisSummary), 12000)}`
+      );
+    }
+    if (deedContext.structuredAnalysis && typeof deedContext.structuredAnalysis === 'object') {
+      deedSections.push(
+        `\n[التحليل البنيوي المستخرج من الصك]:\n${JSON.stringify(deedContext.structuredAnalysis, null, 2).slice(0, 22000)}`
+      );
+    }
+
+    formattedContents.push({
+      role: 'user',
+      parts: [
+        {
+          text: `${deedSections.join('\n')}\n\nاعتمد كامل معطيات هذا الصك وحالة الحكم والصفة المختارة للإجابة التفاعلية المباشرة على أسئلة المستخدم في هذه الجلسة دون قوالب مكررة.`,
+        },
+      ],
+    });
+    formattedContents.push({
+      role: 'model',
+      parts: [
+        {
+          text: 'اطلعت على كامل بيانات الصك ووقائعه وأسبابه ومنطوقه وحالة قطعيّته، وأنا جاهز للحوار المباشر والإجابة عن كل سؤال يطرحه المستفيد بدقة.',
+        },
+      ],
+    });
+  } else if (analysis) {
+    const compactCase = {
+      summary: analysis.caseSummary,
+      caseNumber: analysis.caseNumber,
+      jurisdiction: analysis.jurisdiction,
+      parties: analysis.parties,
+      proceduralLegality: analysis.proceduralLegality,
+      charges: analysis.chargesAndStatutes,
+      evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
+      discrepancies: analysis.testimonyComparison,
+      deedVerdict: analysis.deedVerdict,
+      detailedDeed: analysis.detailedDeed,
+      isFinalJudgment,
+      userPartyRole: resolvedPartyRole,
+    };
+    formattedContents.push({
+      role: 'user',
+      parts: [
+        {
+          text: `[معطيات الملف محل الاستشارة]:\n${JSON.stringify(compactCase, null, 2).slice(0, 32000)}`,
+        },
+      ],
+    });
+    formattedContents.push({
+      role: 'model',
+      parts: [
+        {
+          text: 'اطلعت على كامل وقائع الملف ومعطياته، وأنا جاهز للحوار المباشر والإجابة عن أسئلتك بدقة.',
+        },
+      ],
+    });
+  }
+
+  const cleanHistory = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+    .map((m) => ({
+      role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
+      text: m.text.trim(),
+    }));
+
+  let seenUserTurn = false;
+  for (const msg of cleanHistory) {
+    if (!seenUserTurn && msg.role === 'model') {
+      continue;
+    }
+    if (msg.role === 'user') seenUserTurn = true;
+
+    const prev = formattedContents[formattedContents.length - 1];
+    if (prev && prev.role === msg.role) {
+      prev.parts.push({ text: msg.text });
+    } else {
+      formattedContents.push({ role: msg.role, parts: [{ text: msg.text }] });
+    }
+  }
+
+  if (formattedContents.length === 0 || formattedContents[formattedContents.length - 1].role !== 'user') {
+    return {
+      reply: null,
+      errorCode: 'INVALID_CHAT_HISTORY',
+      errorMessage: 'Chat history must end with a non-empty user message.',
+    };
+  }
+
+  const selectedModel =
+    modelChoice === 'flash' || modelChoice === 'fast'
+      ? HIGH_ACCURACY_FLASH_MODEL
+      : HIGH_ACCURACY_MODEL;
+
+  const outcome = await generateContentDirectInBrowser({
+    contents: formattedContents,
+    systemInstruction: roleInstruction,
+    preferredModel: selectedModel,
+    zeroTemperature: false,
+  });
+
+  return {
+    reply: outcome.text,
+    modelUsed: outcome.modelUsed,
+    errorCode: outcome.errorCode,
+    errorMessage: outcome.errorMessage,
+  };
+}
+
+/**
+ * تحليل صك حكم (ملف/صور/نص) مباشرة عبر Gemini من المتصفح في حال الاستضافة الثابتة
+ */
+export async function analyzeDeedDirectInBrowser(params: {
+  fileBase64?: string;
+  mimeType?: string;
+  documentText?: string;
+  userPartyRole?: UserPartyRole;
+  pageImages?: Array<{ base64: string; mimeType: string; pageNumber: number }>;
+}): Promise<{ parsed: Record<string, any> | null; errorCode?: string; errorMessage?: string }> {
+  const resolvedRole = normalizeUserPartyRole(params.userPartyRole);
+  const today = getTodaySaudiDates();
+  const baseUserPrompt = buildDeedAnalysisUserPrompt(
+    today.gregorianISO,
+    today.hijriFormatted,
+    resolvedRole
+  );
+
+  const hasPageImages = Array.isArray(params.pageImages) && params.pageImages.length > 0;
+  const hasFile = Boolean(params.fileBase64 && params.fileBase64.trim());
+  const hasText = Boolean(params.documentText && params.documentText.trim().length >= 20);
+
+  const parts: any[] = [];
+  if (hasPageImages && params.pageImages) {
+    for (const img of params.pageImages.slice(0, 12)) {
+      parts.push({
+        inlineData: {
+          mimeType: img.mimeType || 'image/jpeg',
+          data: img.base64,
+        },
+      });
+    }
+  } else if (hasFile && params.fileBase64) {
+    const cleanBase64 = params.fileBase64.includes(';base64,')
+      ? params.fileBase64.split(';base64,')[1]
+      : params.fileBase64;
+    parts.push({
+      inlineData: {
+        mimeType: params.mimeType || 'application/pdf',
+        data: cleanBase64.trim(),
+      },
+    });
+  }
+
+  const textSection = hasText
+    ? `\n\nنص صك الحكم المرفق:\n"""\n${params.documentText!.trim()}\n"""`
+    : '';
+  parts.push({ text: `${baseUserPrompt}${textSection}` });
+
+  const res = await generateContentDirectInBrowser({
+    contents: { parts },
+    systemInstruction: DEED_ANALYSIS_SYSTEM_PROMPT,
+    responseMimeType: 'application/json',
+    preferredModel: HIGH_ACCURACY_MODEL,
+    zeroTemperature: true,
+  });
+
+  if (!res.text) {
+    return {
+      parsed: null,
+      errorCode: res.errorCode,
+      errorMessage: res.errorMessage,
+    };
+  }
+
+  const parsed = safeExtractJson(res.text);
+  return {
+    parsed,
+    errorCode: parsed ? undefined : 'INVALID_JSON_FROM_MODEL',
+    errorMessage: parsed ? undefined : 'Model returned non-JSON deed analysis output.',
+  };
+}
+
+/**
+ * صياغة مذكرة قانونية بصيغة JSON مباشرة عبر Gemini من المتصفح في حال الاستضافة الثابتة
+ */
+export async function draftLegalMemoDirectInBrowser(
+  prompt: string
+): Promise<Record<string, any> | null> {
+  const res = await generateContentDirectInBrowser({
+    contents: prompt,
+    systemInstruction: BROWSER_JUDICIAL_SYSTEM_INSTRUCTION,
+    responseMimeType: 'application/json',
+    preferredModel: HIGH_ACCURACY_MODEL,
+    zeroTemperature: true,
+  });
+  return res.text ? safeExtractJson(res.text) : null;
+}
+
+/**
+ * تحليل نص صك أو شرح مادة نظامية مباشرة عبر Gemini من المتصفح في حال الاستضافة الثابتة
+ */
+export async function generatePlainLegalTextDirectInBrowser(
+  prompt: string,
+  preferredModel = HIGH_ACCURACY_MODEL
+): Promise<string | null> {
+  const res = await generateContentDirectInBrowser({
+    contents: prompt,
+    systemInstruction: BROWSER_JUDICIAL_SYSTEM_INSTRUCTION,
+    preferredModel,
+    zeroTemperature: true,
+  });
+  return res.text;
+}

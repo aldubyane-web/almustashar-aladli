@@ -49,6 +49,14 @@ import {
   renderPdfPagesToImagesInBrowser,
   supplementDeedResultWithLocalText,
 } from './clientDeedAnalyzer';
+import {
+  analyzeDeedDirectInBrowser,
+  chatWithJudicialConsultantDirectInBrowser,
+  draftLegalMemoDirectInBrowser,
+  generatePlainLegalTextDirectInBrowser,
+  getBrowserGeminiApiKey,
+  isStaticHostOrigin,
+} from './browserDirectGemini';
 
 function resolveApiBaseUrl(): string {
   const raw = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -69,6 +77,27 @@ function resolveApiBaseUrl(): string {
 }
 
 const API_BASE_URL = resolveApiBaseUrl();
+const BROWSER_GEMINI_KEY = getBrowserGeminiApiKey();
+
+function isLocalDevOrCloudBackendOrigin(): boolean {
+  if (typeof window === 'undefined') return true;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app')
+  );
+}
+
+let detectedNoBackendServer = false;
+
+function shouldUseDirectBrowserGemini(): boolean {
+  if (API_BASE_URL) return false;
+  if (detectedNoBackendServer) return true;
+  if (isStaticHostOrigin()) return true;
+  if (BROWSER_GEMINI_KEY && !isLocalDevOrCloudBackendOrigin()) return true;
+  return false;
+}
 
 interface GeminiApiCallResult<T> {
   data: T | null;
@@ -84,6 +113,16 @@ async function postGeminiApiDetailed<T>(
   body: Record<string, any>
 ): Promise<GeminiApiCallResult<T>> {
   const url = API_BASE_URL ? `${API_BASE_URL}${endpoint}` : endpoint;
+  if (shouldUseDirectBrowserGemini()) {
+    return {
+      data: null,
+      ok: false,
+      status: null,
+      url,
+      errorCode: 'STATIC_HOST_DIRECT_MODE',
+      errorMessage: 'Static host detected with no VITE_API_BASE_URL; skipping /api/gemini/* POST.',
+    };
+  }
   try {
     const response = await fetch(url, {
       method: 'POST',
@@ -110,6 +149,10 @@ async function postGeminiApiDetailed<T>(
           contentType.includes('text/html') ||
           rawBody.trim().startsWith('<!doctype') ||
           rawBody.trim().startsWith('<html'));
+
+      if (isLikelyStaticHost) {
+        detectedNoBackendServer = true;
+      }
 
       const errorCode =
         parsedJson?.errorCode ||
@@ -358,18 +401,26 @@ export async function analyzeJudgmentDeedClient(params: {
         ? preserveHeadAndTailText(cleanLocalPdfText, 60000)
         : undefined;
 
-  const serverRes = await postGeminiApi<{
-    parsed: Record<string, any> | null;
-    errorCode?: string;
-    errorMessage?: string;
-  }>('/api/gemini/analyze-deed', {
-    fileBase64: renderedPageImages.length > 0 ? undefined : params.fileBase64,
-    mimeType: effectiveMime || params.mimeType,
-    fileName: params.fileName,
-    documentText: requestDocumentText,
-    userPartyRole: resolvedPartyRole,
-    pageImages: renderedPageImages.length > 0 ? renderedPageImages : undefined,
-  });
+  const serverRes = shouldUseDirectBrowserGemini()
+    ? await analyzeDeedDirectInBrowser({
+        fileBase64: renderedPageImages.length > 0 ? undefined : params.fileBase64,
+        mimeType: effectiveMime || params.mimeType,
+        documentText: requestDocumentText,
+        userPartyRole: resolvedPartyRole,
+        pageImages: renderedPageImages.length > 0 ? renderedPageImages : undefined,
+      })
+    : await postGeminiApi<{
+        parsed: Record<string, any> | null;
+        errorCode?: string;
+        errorMessage?: string;
+      }>('/api/gemini/analyze-deed', {
+        fileBase64: renderedPageImages.length > 0 ? undefined : params.fileBase64,
+        mimeType: effectiveMime || params.mimeType,
+        fileName: params.fileName,
+        documentText: requestDocumentText,
+        userPartyRole: resolvedPartyRole,
+        pageImages: renderedPageImages.length > 0 ? renderedPageImages : undefined,
+      });
 
   if (
     serverRes?.parsed &&
@@ -400,14 +451,20 @@ export async function analyzeJudgmentDeedClient(params: {
         const rendered = await renderPdfPagesToImagesInBrowser(params.file, 12);
         if (rendered.images.length > 0) {
           if (rendered.totalPages) totalPages = rendered.totalPages;
-          const visualRes = await postGeminiApi<{
-            parsed: Record<string, any> | null;
-          }>('/api/gemini/analyze-deed', {
-            mimeType: 'application/pdf',
-            fileName: params.fileName,
-            userPartyRole: resolvedPartyRole,
-            pageImages: rendered.images,
-          });
+          const visualRes = shouldUseDirectBrowserGemini()
+            ? await analyzeDeedDirectInBrowser({
+                mimeType: 'application/pdf',
+                userPartyRole: resolvedPartyRole,
+                pageImages: rendered.images,
+              })
+            : await postGeminiApi<{
+                parsed: Record<string, any> | null;
+              }>('/api/gemini/analyze-deed', {
+                mimeType: 'application/pdf',
+                fileName: params.fileName,
+                userPartyRole: resolvedPartyRole,
+                pageImages: rendered.images,
+              });
           if (
             visualRes?.parsed &&
             typeof visualRes.parsed === 'object' &&
@@ -518,6 +575,17 @@ export async function analyzeTextDeedClient(
   }
 
   const resolvedRole = normalizeUserPartyRole(userPartyRole) as UserPartyRole;
+  if (shouldUseDirectBrowserGemini()) {
+    const today = getTodaySaudiDates();
+    const directText = await generatePlainLegalTextDirectInBrowser(
+      `تاريخ اليوم المرجعي: ${today.gregorianISO} (${today.hijriFormatted}). حلّل نص الصك التالي تحليلاً نظامياً سعودياً دقيقاً وموثقاً مع نقل الأسماء والأرقام والمبالغ والمنطوق وحالة القطعية بدقة حرفية:\n\n${cleaned}`
+    );
+    if (directText && directText.trim()) {
+      return directText.trim();
+    }
+    return analyzeDeedTextToFormattedReport(cleaned, resolvedRole);
+  }
+
   const serverRes = await postGeminiApi<{ text: string | null }>('/api/gemini/analyze-text-deed', {
     nasSok: cleaned,
     userPartyRole: resolvedRole,
@@ -669,7 +737,7 @@ export interface ChatConsultationResponse {
 }
 
 /**
- * 5) المحادثة الاستشارية التفاعلية متعددة الأدوار عبر الخادم
+ * 5) المحادثة الاستشارية التفاعلية متعددة الأدوار (عبر الخادم أو مباشرة عبر Gemini في الاستضافة الثابتة)
  */
 export async function chatWithJudicialConsultantClient(params: {
   messages: Array<{ role: 'user' | 'model'; text: string }>;
@@ -682,6 +750,32 @@ export async function chatWithJudicialConsultantClient(params: {
   const resolvedPartyRole = normalizeUserPartyRole(
     params.userPartyRole || params.deedContext?.userPartyRole
   ) as UserPartyRole;
+
+  if (shouldUseDirectBrowserGemini()) {
+    const directRes = await chatWithJudicialConsultantDirectInBrowser({
+      messages: params.messages,
+      roleId: params.roleId,
+      modelChoice: params.modelChoice,
+      userPartyRole: resolvedPartyRole,
+      deedContext: params.deedContext ?? null,
+      analysis: params.analysis ?? null,
+    });
+
+    if (directRes.reply && directRes.reply.trim()) {
+      return {
+        reply: directRes.reply.trim(),
+        isTemporaryError: false,
+      };
+    }
+
+    return {
+      reply: POLITE_CHAT_UNAVAILABLE_REPLY,
+      isTemporaryError: true,
+      errorCode: directRes.errorCode || 'DIRECT_GEMINI_FAILED',
+      technicalError:
+        directRes.errorMessage || 'Direct Gemini API request failed in browser.',
+    };
+  }
 
   const apiRes = await postGeminiApiDetailed<{
     reply: string | null;
@@ -701,6 +795,37 @@ export async function chatWithJudicialConsultantClient(params: {
     return {
       reply: apiRes.data.reply.trim(),
       isTemporaryError: false,
+    };
+  }
+
+  // Fallback to direct browser Gemini only if no backend exists on this host and a browser key is available
+  if (
+    !API_BASE_URL &&
+    (apiRes.errorCode === 'STATIC_HOST_NO_API_BACKEND' || apiRes.status === 404 || apiRes.status === 405) &&
+    BROWSER_GEMINI_KEY
+  ) {
+    detectedNoBackendServer = true;
+    const directRes = await chatWithJudicialConsultantDirectInBrowser({
+      messages: params.messages,
+      roleId: params.roleId,
+      modelChoice: params.modelChoice,
+      userPartyRole: resolvedPartyRole,
+      deedContext: params.deedContext ?? null,
+      analysis: params.analysis ?? null,
+    });
+
+    if (directRes.reply && directRes.reply.trim()) {
+      return {
+        reply: directRes.reply.trim(),
+        isTemporaryError: false,
+      };
+    }
+
+    return {
+      reply: POLITE_CHAT_UNAVAILABLE_REPLY,
+      isTemporaryError: true,
+      errorCode: directRes.errorCode || 'DIRECT_GEMINI_FAILED',
+      technicalError: directRes.errorMessage || 'Direct Gemini API fallback failed.',
     };
   }
 
@@ -849,10 +974,12 @@ ${JSON.stringify(params.context, null, 2)}
   "missingFieldsDetected": ["البيانات الناقصة المحددة التي يلزم التحقق منها من ملف القضية"]
 }`;
 
-  const serverRes = await postGeminiApi<{ parsed: Record<string, any> | null }>(
-    '/api/gemini/draft-memo',
-    { prompt }
-  );
+  const serverRes = shouldUseDirectBrowserGemini()
+    ? { parsed: await draftLegalMemoDirectInBrowser(prompt) }
+    : await postGeminiApi<{ parsed: Record<string, any> | null }>(
+        '/api/gemini/draft-memo',
+        { prompt }
+      );
 
   const parsed = serverRes?.parsed;
   let draftText =
@@ -970,6 +1097,21 @@ export async function consultStatuteArticleClient(params: {
   title: string;
   text: string;
 }): Promise<string> {
+  if (shouldUseDirectBrowserGemini()) {
+    const directAnswer = await generatePlainLegalTextDirectInBrowser(
+      `أنت المستشار القانوني العدلي السعودي. اشرح باختصار ودقة المادة (${params.articleNumber}) بعنوان "${params.title}" من ${params.statuteName}، ونصها الحرفي: "${params.text}". بيّن: 1) المقصود النظامي، 2) أبرز التطبيقات العملية أمام المحاكم السعودية، 3) كيفية الاستناد إليها في الدفوع أو اللوائح الاعتراضية، دون اختلاق مواد غير واردة.`
+    );
+    if (directAnswer && directAnswer.trim()) {
+      return directAnswer.trim();
+    }
+    return explainSaudiStatuteArticleInBrowser(
+      params.statuteName,
+      params.articleNumber,
+      params.title,
+      params.text
+    );
+  }
+
   const serverRes = await postGeminiApi<{ answer: string | null }>('/api/gemini/consult-statute', {
     statuteName: params.statuteName,
     articleNumber: params.articleNumber,
