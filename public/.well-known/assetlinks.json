@@ -1,11 +1,17 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "com.alzubyani.judicialadvisor",
       "sha256_cert_fingerprints": [
-        "33:0F:F7:B0:CA:5D:AF:0E:D2:F7:2A:09:0E:A5:61:7D:05:5C:B3:A1:6D:60:ED:5C:DA:98:24:FE:CD:3A:A3:E7"
+        "33:0F:F7:B0:CA:5D:AF:0E:D2:F7:2A:09:0E:A5:61:7D:05:5C:B3:A1:6D:60:ED:5C:DA:98:24:FE:CD:3A:A3:E7",
+        "3A:43:2A:90:B8:66:5D:44:FF:3D:81:C2:3A:46:64:73:E7:A7:B3:54:DF:81:EF:0E:14:92:0C:D2:83:96:31:B0",
+        "17:4A:81:F7:27:FE:B1:A2:39:4D:E8:AF:60:2E:78:7F:2C:C0:7D:4D:F3:FE:34:FD:6B:3E:C6:D8:E6:45:0E:07",
+        "D3:1C:97:F8:C1:2F:80:2A:4E:BB:F5:1E:16:0E:5C:5F:E8:84:F6:D1:AE:16:A5:2B:9B:CD:27:D0:07:05:42:4A"
       ]
     }
   }
