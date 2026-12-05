@@ -734,6 +734,7 @@ export interface ChatConsultationResponse {
   isTemporaryError: boolean;
   errorCode?: string;
   technicalError?: string;
+  diagnosticText?: string;
 }
 
 /**
@@ -774,6 +775,10 @@ export async function chatWithJudicialConsultantClient(params: {
       errorCode: directRes.errorCode || 'DIRECT_GEMINI_FAILED',
       technicalError:
         directRes.errorMessage || 'Direct Gemini API request failed in browser.',
+      diagnosticText:
+        directRes.diagnosticText ||
+        directRes.errorMessage ||
+        'Direct Gemini API request failed in browser.',
     };
   }
 
@@ -826,6 +831,10 @@ export async function chatWithJudicialConsultantClient(params: {
       isTemporaryError: true,
       errorCode: directRes.errorCode || 'DIRECT_GEMINI_FAILED',
       technicalError: directRes.errorMessage || 'Direct Gemini API fallback failed.',
+      diagnosticText:
+        directRes.diagnosticText ||
+        directRes.errorMessage ||
+        'Direct Gemini API fallback failed.',
     };
   }
 
@@ -845,11 +854,21 @@ export async function chatWithJudicialConsultantClient(params: {
     });
   }
 
+  const diagnosticText = [
+    `مسار الاتصال: عبر نقطة النهاية الخلفية (${apiRes.url})`,
+    `رمز الحالة: ${apiRes.status ?? 'غير متاح'} | رمز الخطأ: ${errorCode}`,
+    apiRes.data?.modelAttempted ? `النموذج: ${apiRes.data.modelAttempted}` : '',
+    `التفاصيل: ${technicalError}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   return {
     reply: POLITE_CHAT_UNAVAILABLE_REPLY,
     isTemporaryError: true,
     errorCode,
     technicalError,
+    diagnosticText,
   };
 }
 
@@ -1075,6 +1094,13 @@ export async function generateAppealBriefClient(params: {
   appellantRole?: string;
   focusDefects?: string;
 }): Promise<string | null> {
+  if (shouldUseDirectBrowserGemini()) {
+    const directText = await generatePlainLegalTextDirectInBrowser(
+      `صُغ لائحة اعتراضية أو مذكرة نظامية سعودية مبنية حصراً على بيانات هذا الصك الفعلية وحالته النظامية (مع الالتزام التام بطبيعة القضية وحالة القطعية وعدم استخدام قوالب جاهزة):\n- صفة مقدم الطلب: ${params.appellantRole || 'أحد أطراف الدعوى'}\n- تركيز إضافي: ${params.focusDefects || 'لا يوجد'}\n- بيانات الصك:\n${JSON.stringify(params.detailedDeed || {}, null, 2).slice(0, 28000)}`
+    );
+    return directText && directText.trim() ? directText.trim() : null;
+  }
+
   const serverRes = await postGeminiApi<{ text: string | null }>('/api/gemini/appeal-brief', {
     detailedDeed: params.detailedDeed || {},
     appellantRole: params.appellantRole,

@@ -1,6 +1,6 @@
 /**
  * عميل Gemini المباشر من المتصفح للاستضافة الثابتة المستقلة (مثل GitHub Pages على advisor.alzubyani.com)
- * يُفعّل فقط عندما لا يوجد خادم خلفي (VITE_API_BASE_URL غير معرّف) ويتوفر مفتاح VITE_GEMINI_API_KEY.
+ * يُفعّل فقط عندما لا يوجد خادم خلفي (VITE_API_BASE_URL غير معرّف).
  */
 
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
@@ -16,8 +16,22 @@ import {
 import { ActiveDeedChatContext, AnalysisResult, UserPartyRole } from '../types/legal';
 import { getTodaySaudiDates, MISSING_DATA_PLACEHOLDER } from './saudiDeadlineChecker';
 
-const EXTERNAL_FALLBACK_MODEL = 'gemini-2.5-flash';
+const EXTERNAL_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
 let isBrowserPrimaryQuotaExhausted = false;
+
+type BrowserEndpointMode = 'developer' | 'vertex';
+let resolvedBrowserEndpointMode: BrowserEndpointMode | null = null;
+
+export interface DirectGeminiDiagnostic {
+  connectionMode: 'direct_browser';
+  keyConfigured: boolean;
+  keyType: string;
+  httpStatus: number | null;
+  errorCode: string;
+  attemptedModels: string[];
+  exactMessage: string;
+  attemptLog: Array<{ model: string; mode: string; status: string; message: string }>;
+}
 
 function sanitizeBrowserGeminiKey(raw: string | undefined): string {
   if (!raw) return '';
@@ -42,14 +56,32 @@ function sanitizeBrowserGeminiKey(raw: string | undefined): string {
 
 function redactSensitiveKey(text: string): string {
   return String(text || '').replace(
-    /(?:AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_.-]{10,})/g,
+    /(?:AIza[0-9A-Za-z_-]{8,}|AQ\.[0-9A-Za-z_.-]{8,})/g,
     '[REDACTED_KEY]'
   );
 }
 
+/**
+ * قراءة مفتاح Gemini عبر الوصول المباشر لخاصية import.meta.env.VITE_GEMINI_API_KEY
+ * لضمان الاستبدال الساكن الموثوق أثناء بناء Vite للنسخة الثابتة على GitHub Pages.
+ */
 export function getBrowserGeminiApiKey(): string {
-  const env = (import.meta as any).env || {};
-  return sanitizeBrowserGeminiKey(env.VITE_GEMINI_API_KEY || env.GEMINI_API_KEY);
+  const directViteKey =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)
+      : undefined;
+  const fallbackEnvKey =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? ((import.meta.env as Record<string, any>).GEMINI_API_KEY as string | undefined)
+      : undefined;
+  return sanitizeBrowserGeminiKey(directViteKey || fallbackEnvKey);
+}
+
+function describeKeyType(apiKey: string): string {
+  if (!apiKey) return 'MISSING';
+  if (apiKey.startsWith('AIza')) return 'AIza... (Developer API Key)';
+  if (apiKey.startsWith('AQ.')) return 'AQ... (Vertex Express Key)';
+  return `Custom (${apiKey.length} chars)`;
 }
 
 export function isStaticHostOrigin(): boolean {
@@ -63,10 +95,24 @@ export function isStaticHostOrigin(): boolean {
   );
 }
 
-function createBrowserGeminiClient(): GoogleGenAI | null {
+function createBrowserGeminiClients(): Array<{ mode: BrowserEndpointMode; client: GoogleGenAI }> {
   const apiKey = getBrowserGeminiApiKey();
-  if (!apiKey) return null;
-  return new GoogleGenAI({ apiKey });
+  if (!apiKey) return [];
+
+  const isAqKey = apiKey.startsWith('AQ.');
+  const modes: BrowserEndpointMode[] = isAqKey
+    ? resolvedBrowserEndpointMode === 'vertex'
+      ? ['vertex', 'developer']
+      : ['developer', 'vertex']
+    : ['developer'];
+
+  return modes.map((mode) => ({
+    mode,
+    client:
+      mode === 'vertex'
+        ? new GoogleGenAI({ apiKey, vertexai: true })
+        : new GoogleGenAI({ apiKey }),
+  }));
 }
 
 function buildBrowserModelConfig(
@@ -141,48 +187,128 @@ function safeExtractJson(raw: string): Record<string, any> | null {
   }
 }
 
-function classifyBrowserGeminiError(err: any): { errorCode: string; errorMessage: string } {
+function extractHttpStatus(err: any, rawMessage: string): number | null {
+  const direct = Number(err?.status || err?.statusCode);
+  if (Number.isFinite(direct) && direct >= 400 && direct < 600) return direct;
+  const m = rawMessage.match(/\b(400|401|403|404|405|429|500|502|503|504)\b/);
+  return m ? Number(m[1]) : null;
+}
+
+function classifyBrowserGeminiError(err: any): {
+  errorCode: string;
+  errorMessage: string;
+  httpStatus: number | null;
+} {
   const rawMessage = redactSensitiveKey(String(err?.message || err || 'Unknown Gemini API error'));
   const lower = rawMessage.toLowerCase();
+  const httpStatus = extractHttpStatus(err, rawMessage);
 
   if (lower.includes('no_browser_gemini_key')) {
     return {
       errorCode: 'NO_BROWSER_GEMINI_KEY',
+      httpStatus: null,
       errorMessage:
-        'VITE_GEMINI_API_KEY is missing from the static build. Configure GEMINI_API_KEY or VITE_GEMINI_API_KEY in GitHub Secrets and re-run the GitHub Pages workflow.',
+        'مفتاح VITE_GEMINI_API_KEY غير موجود داخل حزمة البناء الثابتة. تأكد من وجود Secret باسم GEMINI_API_KEY أو VITE_GEMINI_API_KEY في GitHub Secrets وإعادة تشغيل النشر.',
+    };
+  }
+  if (lower.includes('reported as leaked') || lower.includes('key was leaked')) {
+    return {
+      errorCode: 'API_KEY_LEAKED_REVOKED',
+      httpStatus: httpStatus || 403,
+      errorMessage: rawMessage,
+    };
+  }
+  if (lower.includes('http_referrer_blocked') || lower.includes('requests from referer')) {
+    return {
+      errorCode: 'HTTP_REFERRER_BLOCKED',
+      httpStatus: httpStatus || 403,
+      errorMessage: rawMessage,
     };
   }
   if (lower.includes('service_disabled') || lower.includes('aiplatform.googleapis.com')) {
-    return { errorCode: 'SERVICE_DISABLED', errorMessage: rawMessage };
+    return {
+      errorCode: 'SERVICE_DISABLED',
+      httpStatus: httpStatus || 403,
+      errorMessage: rawMessage,
+    };
   }
   if (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('permission_denied') ||
-    lower.includes('403') ||
-    lower.includes('401')
+    httpStatus === 403 ||
+    httpStatus === 401
   ) {
-    return { errorCode: 'AUTH_ERROR', errorMessage: rawMessage };
+    return {
+      errorCode: 'AUTH_ERROR',
+      httpStatus: httpStatus || 403,
+      errorMessage: rawMessage,
+    };
   }
-  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
-    return { errorCode: 'QUOTA_EXHAUSTED', errorMessage: rawMessage };
+  if (
+    httpStatus === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return {
+      errorCode: 'QUOTA_EXHAUSTED',
+      httpStatus: 429,
+      errorMessage: rawMessage,
+    };
   }
-  if (lower.includes('404') || lower.includes('not_found') || lower.includes('is not found')) {
-    return { errorCode: 'MODEL_NOT_FOUND', errorMessage: rawMessage };
+  if (httpStatus === 404 || lower.includes('not_found') || lower.includes('is not found')) {
+    return {
+      errorCode: 'MODEL_NOT_FOUND',
+      httpStatus: 404,
+      errorMessage: rawMessage,
+    };
   }
+  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
+    return {
+      errorCode: 'NETWORK_ERROR',
+      httpStatus: null,
+      errorMessage: rawMessage,
+    };
+  }
+
   return {
-    errorCode: String(err?.code || err?.status || 'AI_ERROR'),
+    errorCode: String(err?.code || httpStatus || 'AI_ERROR'),
+    httpStatus,
     errorMessage: rawMessage,
   };
 }
 
-function isFatalAuthError(errMsg: string): boolean {
+function isFatalKeyError(errMsg: string): boolean {
   const lower = errMsg.toLowerCase();
   return (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
-    lower.includes('service_disabled')
+    lower.includes('reported as leaked') ||
+    lower.includes('http_referrer_blocked') ||
+    lower.includes('requests from referer')
   );
+}
+
+export function formatDirectGeminiDiagnosticForDisplay(diag: DirectGeminiDiagnostic): string {
+  const lines: string[] = [
+    `مسار الاتصال: اتصال مباشر من المتصفح (GitHub Pages)`,
+    `حالة المفتاح: ${diag.keyConfigured ? `متوفر (${diag.keyType})` : 'غير موجود في البناء (MISSING)'}`,
+    `رمز الخطأ: ${diag.errorCode}${diag.httpStatus ? ` (HTTP ${diag.httpStatus})` : ''}`,
+  ];
+  if (diag.attemptedModels.length > 0) {
+    lines.push(`النماذج المُجرّبة: ${diag.attemptedModels.join(' → ')}`);
+  }
+  lines.push(`التفاصيل من Gemini API: ${diag.exactMessage.slice(0, 420)}`);
+  if (diag.attemptLog.length > 1) {
+    lines.push(
+      'سجل المحاولات:',
+      ...diag.attemptLog.map(
+        (item) => `- [${item.model} / ${item.mode}] (${item.status}): ${item.message.slice(0, 180)}`
+      )
+    );
+  }
+  return lines.join('\n');
 }
 
 export async function generateContentDirectInBrowser(options: {
@@ -191,12 +317,36 @@ export async function generateContentDirectInBrowser(options: {
   responseMimeType?: string;
   preferredModel?: string;
   zeroTemperature?: boolean;
-}): Promise<{ text: string | null; modelUsed?: string; errorCode?: string; errorMessage?: string }> {
-  const client = createBrowserGeminiClient();
-  if (!client) {
+}): Promise<{
+  text: string | null;
+  modelUsed?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  diagnostic?: DirectGeminiDiagnostic;
+}> {
+  const apiKey = getBrowserGeminiApiKey();
+  const keyType = describeKeyType(apiKey);
+  const clients = createBrowserGeminiClients();
+
+  if (clients.length === 0) {
     const err = classifyBrowserGeminiError(new Error('NO_BROWSER_GEMINI_KEY'));
-    console.error('[DirectGemini Browser Error]', err);
-    return { text: null, ...err };
+    const diagnostic: DirectGeminiDiagnostic = {
+      connectionMode: 'direct_browser',
+      keyConfigured: false,
+      keyType,
+      httpStatus: err.httpStatus,
+      errorCode: err.errorCode,
+      attemptedModels: [],
+      exactMessage: err.errorMessage,
+      attemptLog: [],
+    };
+    console.error('[DirectGemini Browser Error — Missing Key]', diagnostic);
+    return {
+      text: null,
+      errorCode: err.errorCode,
+      errorMessage: err.errorMessage,
+      diagnostic,
+    };
   }
 
   const primaryModel =
@@ -210,67 +360,97 @@ export async function generateContentDirectInBrowser(options: {
   pushUnique(primaryModel);
   pushUnique(HIGH_ACCURACY_MODEL);
   pushUnique(HIGH_ACCURACY_FLASH_MODEL);
-  pushUnique(EXTERNAL_FALLBACK_MODEL);
+  for (const fallbackModel of EXTERNAL_FALLBACK_MODELS) {
+    pushUnique(fallbackModel);
+  }
 
   let lastErr: any = null;
   let lastModel = primaryModel;
+  const attemptLog: Array<{ model: string; mode: string; status: string; message: string }> = [];
 
-  for (const model of attemptModels) {
-    lastModel = model;
-    try {
-      const config = buildBrowserModelConfig(model, {
-        systemInstruction: options.systemInstruction,
-        responseMimeType: options.responseMimeType,
-        zeroTemperature: options.zeroTemperature ?? false,
-        thinkingLevel: model === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : undefined,
-      });
+  for (const { mode, client } of clients) {
+    let stopAllModes = false;
+    for (const model of attemptModels) {
+      lastModel = model;
+      try {
+        const config = buildBrowserModelConfig(model, {
+          systemInstruction: options.systemInstruction,
+          responseMimeType: options.responseMimeType,
+          zeroTemperature: options.zeroTemperature ?? false,
+          thinkingLevel: model === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : undefined,
+        });
 
-      const res: any = await client.models.generateContent({
-        model,
-        contents: options.contents,
-        config,
-      });
+        const res: any = await client.models.generateContent({
+          model,
+          contents: options.contents,
+          config,
+        });
 
-      const txt = extractResponseText(res);
-      if (txt) {
-        return { text: txt, modelUsed: model };
-      }
-      throw new Error(`Empty response from model ${model}`);
-    } catch (err: any) {
-      lastErr = err;
-      const errMsg = redactSensitiveKey(String(err?.message || err));
-      console.error('[DirectGemini Model Attempt Failed]', {
-        model,
-        status: err?.status || err?.code || 'unknown',
-        message: errMsg.slice(0, 500),
-      });
+        const txt = extractResponseText(res);
+        if (txt) {
+          resolvedBrowserEndpointMode = mode;
+          return { text: txt, modelUsed: model };
+        }
+        throw new Error(`Empty response from model ${model}`);
+      } catch (err: any) {
+        lastErr = err;
+        const errMsg = redactSensitiveKey(String(err?.message || err));
+        const httpStatus = extractHttpStatus(err, errMsg);
+        const entry = {
+          model,
+          mode,
+          status: String(httpStatus || err?.code || 'ERROR'),
+          message: errMsg.slice(0, 350),
+        };
+        attemptLog.push(entry);
+        console.error('[DirectGemini Model Attempt Failed]', entry);
 
-      if (
-        (errMsg.includes('429') ||
-          errMsg.includes('quota') ||
-          errMsg.includes('RESOURCE_EXHAUSTED')) &&
-        model === HIGH_ACCURACY_MODEL
-      ) {
-        isBrowserPrimaryQuotaExhausted = true;
-      }
+        if (
+          (httpStatus === 429 ||
+            errMsg.includes('quota') ||
+            errMsg.includes('RESOURCE_EXHAUSTED')) &&
+          model === HIGH_ACCURACY_MODEL
+        ) {
+          isBrowserPrimaryQuotaExhausted = true;
+        }
 
-      if (isFatalAuthError(errMsg)) {
-        break;
+        if (isFatalKeyError(errMsg)) {
+          stopAllModes = true;
+          break;
+        }
+
+        // If the endpoint itself is disabled (e.g. Vertex vs Developer), switch endpoint mode
+        if (
+          errMsg.toLowerCase().includes('service_disabled') ||
+          errMsg.toLowerCase().includes('aiplatform.googleapis.com')
+        ) {
+          break;
+        }
       }
     }
+    if (stopAllModes) break;
   }
 
   const classified = classifyBrowserGeminiError(lastErr);
-  console.error('[DirectGemini All Models Failed]', {
+  const diagnostic: DirectGeminiDiagnostic = {
+    connectionMode: 'direct_browser',
+    keyConfigured: true,
+    keyType,
+    httpStatus: classified.httpStatus,
+    errorCode: classified.errorCode,
     attemptedModels: attemptModels,
-    lastModel,
-    ...classified,
-  });
+    exactMessage: classified.errorMessage,
+    attemptLog,
+  };
+
+  console.error('[DirectGemini All Models Failed]', diagnostic);
 
   return {
     text: null,
     modelUsed: lastModel,
-    ...classified,
+    errorCode: classified.errorCode,
+    errorMessage: classified.errorMessage,
+    diagnostic,
   };
 }
 
@@ -335,6 +515,7 @@ export async function chatWithJudicialConsultantDirectInBrowser(params: {
   modelUsed?: string;
   errorCode?: string;
   errorMessage?: string;
+  diagnosticText?: string;
 }> {
   const { messages, roleId, modelChoice, deedContext, analysis } = params;
   const resolvedPartyRole = normalizeUserPartyRole(
@@ -516,6 +697,7 @@ ${finalityDirective}
       reply: null,
       errorCode: 'INVALID_CHAT_HISTORY',
       errorMessage: 'Chat history must end with a non-empty user message.',
+      diagnosticText: 'رمز الخطأ: INVALID_CHAT_HISTORY — لم يتم العثور على رسالة مستخدم صالحة.',
     };
   }
 
@@ -536,6 +718,9 @@ ${finalityDirective}
     modelUsed: outcome.modelUsed,
     errorCode: outcome.errorCode,
     errorMessage: outcome.errorMessage,
+    diagnosticText: outcome.diagnostic
+      ? formatDirectGeminiDiagnosticForDisplay(outcome.diagnostic)
+      : outcome.errorMessage,
   };
 }
 
@@ -629,7 +814,7 @@ export async function draftLegalMemoDirectInBrowser(
 }
 
 /**
- * تحليل نص صك أو شرح مادة نظامية مباشرة عبر Gemini من المتصفح في حال الاستضافة الثابتة
+ * تحليل نص صك أو شرح مادة نظامية أو صياغة لائحة مباشرة عبر Gemini من المتصفح في حال الاستضافة الثابتة
  */
 export async function generatePlainLegalTextDirectInBrowser(
   prompt: string,

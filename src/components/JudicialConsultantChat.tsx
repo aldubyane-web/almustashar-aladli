@@ -46,6 +46,7 @@ interface ChatMessage {
   isWelcome?: boolean;
   isTemporaryError?: boolean;
   retryPrompt?: string;
+  diagnosticDetails?: string;
 }
 
 function isValidDisplayValue(val?: string | null): boolean {
@@ -310,7 +311,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
     if (!textToSend) setInputText('');
     setIsLoading(true);
 
-    const appendPoliteTemporaryApology = () => {
+    const appendPoliteTemporaryApology = (diagnosticDetails?: string) => {
       const apologyMsg: ChatMessage = {
         id: `temp-err-${Date.now()}`,
         role: 'model',
@@ -319,6 +320,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         roleId: selectedRole,
         isTemporaryError: true,
         retryPrompt: text,
+        diagnosticDetails,
       };
       setMessages([...newHistory, apologyMsg]);
     };
@@ -384,10 +386,13 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         console.error('[JudicialConsultantChat] Consultation request failed:', {
           errorCode: response.errorCode,
           technicalError: response.technicalError,
+          diagnosticText: response.diagnosticText,
           roleId: selectedRole,
           modelChoice,
         });
-        appendPoliteTemporaryApology();
+        appendPoliteTemporaryApology(
+          response.diagnosticText || response.technicalError || response.errorCode
+        );
         return;
       }
 
@@ -401,9 +406,11 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
       const updatedMessages = [...newHistory, replyMsg];
       setMessages(updatedMessages);
       persistConversation(updatedMessages, response.reply);
-    } catch (err) {
+    } catch (err: any) {
       console.error('[JudicialConsultantChat] Unexpected client exception:', err);
-      appendPoliteTemporaryApology();
+      appendPoliteTemporaryApology(
+        `استثناء غير متوقع في المتصفح: ${String(err?.message || err || 'Unknown error')}`
+      );
     } finally {
       setIsLoading(false);
     }
@@ -744,22 +751,38 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
             >
               <div className="whitespace-pre-wrap font-sans">{msg.text}</div>
 
-              {msg.isTemporaryError && msg.retryPrompt && (
-                <div className="mt-3">
-                  <button
-                    type="button"
-                    disabled={isLoading}
-                    onClick={() =>
-                      handleSend(msg.retryPrompt, {
-                        isRetry: true,
-                        removeErrorMsgId: msg.id,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700/80 hover:bg-amber-600 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>إعادة المحاولة</span>
-                  </button>
+              {msg.isTemporaryError && (
+                <div className="mt-3 space-y-2.5">
+                  {msg.retryPrompt && (
+                    <button
+                      type="button"
+                      disabled={isLoading}
+                      onClick={() =>
+                        handleSend(msg.retryPrompt, {
+                          isRetry: true,
+                          removeErrorMsgId: msg.id,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700/80 hover:bg-amber-600 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                  )}
+
+                  {msg.diagnosticDetails && (
+                    <details className="rounded-lg bg-slate-950/70 border border-amber-800/40 px-3 py-2 text-[11px] text-amber-200/90">
+                      <summary className="cursor-pointer font-semibold text-amber-300 select-none">
+                        عرض تفاصيل الخطأ التقنية للتشخيص
+                      </summary>
+                      <pre
+                        dir="auto"
+                        className="mt-2 whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-300"
+                      >
+                        {msg.diagnosticDetails}
+                      </pre>
+                    </details>
+                  )}
                 </div>
               )}
 
