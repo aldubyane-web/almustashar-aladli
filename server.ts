@@ -20,6 +20,8 @@ const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const DEFAULT_ALLOWED_ORIGINS = [
+  'https://advisor.alzubyani.com',
+  'https://www.advisor.alzubyani.com',
   'https://aldubyane-web.github.io',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
@@ -156,7 +158,7 @@ async function startServer() {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const messages = Array.isArray(body.messages) ? body.messages.slice(-40) : [];
-      const reply = await chatWithJudicialConsultantOnServer({
+      const outcome = await chatWithJudicialConsultantOnServer({
         messages,
         roleId: typeof body.roleId === 'string' ? body.roleId : 'general',
         modelChoice: typeof body.modelChoice === 'string' ? body.modelChoice : undefined,
@@ -164,9 +166,35 @@ async function startServer() {
         deedContext: body.deedContext && typeof body.deedContext === 'object' ? body.deedContext : null,
         analysis: body.analysis && typeof body.analysis === 'object' ? body.analysis : null,
       });
-      res.json({ reply });
-    } catch {
-      res.status(502).json({ reply: null });
+
+      if (!outcome.reply) {
+        console.error('[API /api/gemini/chat Failed]', {
+          status: outcome.status || 502,
+          errorCode: outcome.errorCode,
+          modelAttempted: outcome.modelAttempted,
+          errorMessage: outcome.errorMessage,
+        });
+        res.status(outcome.status || 502).json({
+          reply: null,
+          modelAttempted: outcome.modelAttempted,
+          errorCode: outcome.errorCode || 'AI_ERROR',
+          errorMessage: outcome.errorMessage || 'Failed to generate chat response.',
+        });
+        return;
+      }
+
+      res.json({
+        reply: outcome.reply,
+        modelAttempted: outcome.modelAttempted,
+      });
+    } catch (err: any) {
+      const message = String(err?.message || err || 'Unexpected server error');
+      console.error('[API /api/gemini/chat Unhandled Error]', message);
+      res.status(502).json({
+        reply: null,
+        errorCode: 'SERVER_ERROR',
+        errorMessage: message,
+      });
     }
   });
 

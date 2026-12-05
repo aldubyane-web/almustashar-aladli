@@ -45,8 +45,56 @@ function sanitizeServerGeminiKey(raw: string | undefined): string {
   return '';
 }
 
+function redactSensitiveTokens(text: string): string {
+  return String(text || '').replace(/(?:AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z_.-]{10,})/g, '[REDACTED_KEY]');
+}
+
+function classifyGeminiServerError(err: any): {
+  errorCode: string;
+  errorMessage: string;
+  status: number;
+} {
+  const rawMessage = redactSensitiveTokens(String(err?.message || err || 'Unknown Gemini API error'));
+  const lower = rawMessage.toLowerCase();
+
+  if (err?.code === 'NO_SERVER_GEMINI_KEY' || lower.includes('no_server_gemini_key')) {
+    return {
+      errorCode: 'NO_SERVER_GEMINI_KEY',
+      errorMessage: 'GEMINI_API_KEY is not configured on the backend server.',
+      status: 503,
+    };
+  }
+  if (lower.includes('service_disabled') || lower.includes('aiplatform.googleapis.com')) {
+    return { errorCode: 'SERVICE_DISABLED', errorMessage: rawMessage, status: 403 };
+  }
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('403') ||
+    lower.includes('401')
+  ) {
+    return { errorCode: 'AUTH_ERROR', errorMessage: rawMessage, status: 403 };
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return { errorCode: 'QUOTA_EXHAUSTED', errorMessage: rawMessage, status: 429 };
+  }
+  if (lower.includes('404') || lower.includes('not_found') || lower.includes('is not found')) {
+    return { errorCode: 'MODEL_NOT_FOUND', errorMessage: rawMessage, status: 404 };
+  }
+
+  const numericStatus = Number(err?.status);
+  return {
+    errorCode: String(err?.code || err?.status || 'AI_ERROR'),
+    errorMessage: rawMessage,
+    status: numericStatus >= 400 && numericStatus < 600 ? numericStatus : 502,
+  };
+}
+
 function getServerGeminiClients(): Array<{ mode: GeminiEndpointMode; client: GoogleGenAI }> {
-  const apiKey = sanitizeServerGeminiKey(process.env.GEMINI_API_KEY);
+  const apiKey = sanitizeServerGeminiKey(
+    process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY
+  );
   if (!apiKey) return [];
 
   const isAqKey = apiKey.startsWith('AQ.');
@@ -488,6 +536,12 @@ async function generateContentOnServer(options: {
       } catch (err: any) {
         lastErr = err;
         const errMsg = err?.message || String(err);
+        console.error('[Gemini Server Attempt Failed]', {
+          mode,
+          model,
+          status: err?.status || err?.code || 'unknown',
+          message: redactSensitiveTokens(errMsg).slice(0, 500),
+        });
 
         if (
           (errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED')) &&
@@ -926,7 +980,13 @@ export async function chatWithJudicialConsultantOnServer(params: {
   userPartyRole?: string;
   deedContext?: Record<string, any> | null;
   analysis?: Record<string, any> | null;
-}): Promise<string | null> {
+}): Promise<{
+  reply: string | null;
+  modelAttempted?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  status?: number;
+}> {
   const { messages, roleId, modelChoice, deedContext, analysis } = params;
   const resolvedPartyRole = normalizeUserPartyRole(
     params.userPartyRole || deedContext?.userPartyRole
@@ -1092,7 +1152,12 @@ ${finalityDirective}
   }
 
   if (formattedContents.length === 0 || formattedContents[formattedContents.length - 1].role !== 'user') {
-    return null;
+    return {
+      reply: null,
+      errorCode: 'INVALID_CHAT_HISTORY',
+      errorMessage: 'Chat history must end with a non-empty user message.',
+      status: 400,
+    };
   }
 
   const selectedModel =
@@ -1100,14 +1165,38 @@ ${finalityDirective}
       ? HIGH_ACCURACY_FLASH_MODEL
       : HIGH_ACCURACY_MODEL;
 
-  const reply = await generateContentOnServer({
-    contents: formattedContents,
-    systemInstruction: roleInstruction,
-    preferredModel: selectedModel,
-    zeroTemperature: false,
-  });
+  try {
+    const reply = await generateContentOnServer({
+      contents: formattedContents,
+      systemInstruction: roleInstruction,
+      preferredModel: selectedModel,
+      zeroTemperature: false,
+    });
 
-  return reply && reply.trim() ? reply.trim() : null;
+    if (reply && reply.trim()) {
+      return {
+        reply: reply.trim(),
+        modelAttempted: selectedModel,
+      };
+    }
+
+    return {
+      reply: null,
+      modelAttempted: selectedModel,
+      errorCode: 'EMPTY_RESPONSE',
+      errorMessage: `Model ${selectedModel} returned an empty response.`,
+      status: 502,
+    };
+  } catch (err: any) {
+    const classified = classifyGeminiServerError(err);
+    return {
+      reply: null,
+      modelAttempted: selectedModel,
+      errorCode: classified.errorCode,
+      errorMessage: classified.errorMessage,
+      status: classified.status,
+    };
+  }
 }
 
 export async function draftLegalMemorandumOnServer(params: {

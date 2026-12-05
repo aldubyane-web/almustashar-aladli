@@ -70,21 +70,112 @@ function resolveApiBaseUrl(): string {
 
 const API_BASE_URL = resolveApiBaseUrl();
 
-async function postGeminiApi<T>(endpoint: string, body: Record<string, any>): Promise<T | null> {
+interface GeminiApiCallResult<T> {
+  data: T | null;
+  ok: boolean;
+  status: number | null;
+  url: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+async function postGeminiApiDetailed<T>(
+  endpoint: string,
+  body: Record<string, any>
+): Promise<GeminiApiCallResult<T>> {
+  const url = API_BASE_URL ? `${API_BASE_URL}${endpoint}` : endpoint;
   try {
-    const url = API_BASE_URL ? `${API_BASE_URL}${endpoint}` : endpoint;
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!response.ok) {
-      return null;
+
+    const contentType = response.headers.get('content-type') || '';
+    const rawBody = await response.text();
+    let parsedJson: any = null;
+    if (rawBody) {
+      try {
+        parsedJson = JSON.parse(rawBody);
+      } catch {
+        parsedJson = null;
+      }
     }
-    return (await response.json()) as T;
-  } catch {
-    return null;
+
+    if (!response.ok || !parsedJson) {
+      const isLikelyStaticHost =
+        !API_BASE_URL &&
+        (response.status === 404 ||
+          response.status === 405 ||
+          contentType.includes('text/html') ||
+          rawBody.trim().startsWith('<!doctype') ||
+          rawBody.trim().startsWith('<html'));
+
+      const errorCode =
+        parsedJson?.errorCode ||
+        (isLikelyStaticHost
+          ? 'STATIC_HOST_NO_API_BACKEND'
+          : !response.ok
+            ? `HTTP_${response.status}`
+            : 'INVALID_JSON_RESPONSE');
+
+      const errorMessage =
+        parsedJson?.errorMessage ||
+        (isLikelyStaticHost
+          ? `Backend endpoint "${endpoint}" is unavailable on this static host (HTTP ${response.status}). GitHub Pages serves static files only; set GitHub Secret VITE_API_BASE_URL to your deployed Express backend (server.ts) with GEMINI_API_KEY configured on the server.`
+          : `Request to ${url} failed (HTTP ${response.status} ${response.statusText || ''}).`);
+
+      console.error(`[Gemini API Client Error] ${endpoint}`, {
+        url,
+        apiBaseUrlConfigured: Boolean(API_BASE_URL),
+        httpStatus: response.status,
+        statusText: response.statusText,
+        contentType,
+        errorCode,
+        errorMessage,
+        modelAttempted: parsedJson?.modelAttempted,
+        responsePreview: rawBody.slice(0, 400),
+      });
+
+      return {
+        data: parsedJson as T | null,
+        ok: false,
+        status: response.status,
+        url,
+        errorCode,
+        errorMessage,
+      };
+    }
+
+    return {
+      data: parsedJson as T,
+      ok: true,
+      status: response.status,
+      url,
+    };
+  } catch (err: any) {
+    const errorMessage = err?.message || String(err || 'Network/CORS request failed');
+    console.error(`[Gemini API Network/CORS Error] ${endpoint}`, {
+      url,
+      apiBaseUrlConfigured: Boolean(API_BASE_URL),
+      errorName: err?.name,
+      errorMessage,
+      error: err,
+    });
+    return {
+      data: null,
+      ok: false,
+      status: null,
+      url,
+      errorCode: 'NETWORK_OR_CORS_ERROR',
+      errorMessage,
+    };
   }
+}
+
+async function postGeminiApi<T>(endpoint: string, body: Record<string, any>): Promise<T | null> {
+  const res = await postGeminiApiDetailed<T>(endpoint, body);
+  return res.data;
 }
 
 function isMissingDeedField(val: any): boolean {
@@ -573,6 +664,8 @@ export const POLITE_CHAT_UNAVAILABLE_REPLY =
 export interface ChatConsultationResponse {
   reply: string;
   isTemporaryError: boolean;
+  errorCode?: string;
+  technicalError?: string;
 }
 
 /**
@@ -590,7 +683,12 @@ export async function chatWithJudicialConsultantClient(params: {
     params.userPartyRole || params.deedContext?.userPartyRole
   ) as UserPartyRole;
 
-  const serverRes = await postGeminiApi<{ reply: string | null }>('/api/gemini/chat', {
+  const apiRes = await postGeminiApiDetailed<{
+    reply: string | null;
+    modelAttempted?: string;
+    errorCode?: string;
+    errorMessage?: string;
+  }>('/api/gemini/chat', {
     messages: params.messages,
     roleId: params.roleId,
     modelChoice: params.modelChoice,
@@ -599,16 +697,34 @@ export async function chatWithJudicialConsultantClient(params: {
     analysis: params.analysis ?? null,
   });
 
-  if (serverRes?.reply && serverRes.reply.trim()) {
+  if (apiRes.data?.reply && apiRes.data.reply.trim()) {
     return {
-      reply: serverRes.reply.trim(),
+      reply: apiRes.data.reply.trim(),
       isTemporaryError: false,
     };
+  }
+
+  const errorCode = apiRes.data?.errorCode || apiRes.errorCode || 'CHAT_EMPTY_OR_FAILED';
+  const technicalError =
+    apiRes.data?.errorMessage ||
+    apiRes.errorMessage ||
+    'Chat endpoint returned an empty reply.';
+
+  if (apiRes.ok) {
+    console.error('[DirectChat Empty Reply Error]', {
+      url: apiRes.url,
+      httpStatus: apiRes.status,
+      errorCode,
+      technicalError,
+      modelAttempted: apiRes.data?.modelAttempted,
+    });
   }
 
   return {
     reply: POLITE_CHAT_UNAVAILABLE_REPLY,
     isTemporaryError: true,
+    errorCode,
+    technicalError,
   };
 }
 

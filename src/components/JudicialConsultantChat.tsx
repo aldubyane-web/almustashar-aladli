@@ -381,6 +381,12 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
       });
 
       if (response.isTemporaryError) {
+        console.error('[JudicialConsultantChat] Consultation request failed:', {
+          errorCode: response.errorCode,
+          technicalError: response.technicalError,
+          roleId: selectedRole,
+          modelChoice,
+        });
         appendPoliteTemporaryApology();
         return;
       }
@@ -395,7 +401,8 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
       const updatedMessages = [...newHistory, replyMsg];
       setMessages(updatedMessages);
       persistConversation(updatedMessages, response.reply);
-    } catch {
+    } catch (err) {
+      console.error('[JudicialConsultantChat] Unexpected client exception:', err);
       appendPoliteTemporaryApology();
     } finally {
       setIsLoading(false);
