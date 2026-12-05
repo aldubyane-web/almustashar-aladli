@@ -60,6 +60,7 @@ import {
   analyzeJudgmentDeedClient,
   expandDeedDetailsClient,
 } from '../utils/geminiClientService';
+import { analyzeDeedTextToStructuredResult } from '../utils/clientDeedAnalyzer';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 export interface HighAccuracyDeedAnalysis {
@@ -395,6 +396,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<HighAccuracyDeedAnalysis | null>(null);
+  const [rawExtractedDeedText, setRawExtractedDeedText] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'simple' | 'legal' | 'verbatim' | 'memoranda'>('legal');
   const [preferredMemoType, setPreferredMemoType] = useState<LegalMemoCategoryId | undefined>(undefined);
   const [copied, setCopied] = useState(false);
@@ -478,6 +480,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setErrorMessage(null);
     setExpansionError(null);
     setResult(null);
+    setRawExtractedDeedText('');
     setIsPostDeadlineExpanded(false);
     setIsReasoningExpanded(false);
     setAnalysisStageHint(0);
@@ -516,6 +519,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
       }) as HighAccuracyDeedAnalysis;
       setAnalyzedPartyRole(activeRole);
       deedSessionIdRef.current = `deed-file-${Date.now()}`;
+      setRawExtractedDeedText(clientOutcome.extractedText || '');
       setResult(safeResult);
       setActiveTab('legal');
       recordDeedAnalysisUsage().catch(() => {});
@@ -782,6 +786,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
     setFileObjectUrl(null);
     setFileMimeType('');
     setResult(null);
+    setRawExtractedDeedText('');
     setTextAnalysisResult(null);
     setErrorMessage(null);
     setExpansionError(null);
@@ -804,6 +809,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
       setFileMimeType('');
       setDeedTextInput('');
       setResult(null);
+      setRawExtractedDeedText('');
       setTextAnalysisResult(null);
       setErrorMessage(null);
       setExpansionError(null);
@@ -825,6 +831,10 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
           dl?.isSupremeCourtFinal ||
           standing?.هل_تجاوز_المدة
       );
+      const formattedSummary = formatFullAnalysisAsText(result);
+      const combinedDeedText = rawExtractedDeedText.trim()
+        ? `${rawExtractedDeedText.trim()}\n\n=== ملخص التحليل البنيوي المستخرج ===\n${formattedSummary}`
+        : formattedSummary;
       return {
         id: deedSessionIdRef.current,
         sourceMode: 'file',
@@ -841,23 +851,43 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
         deadlineStatusLabel: standing?.الحالة || dl?.statusLabel || result.هل_الحكم_نهائي,
         isFinalOrDeadlineExceeded: isFinalOrExceeded,
         userPartyRole: userPartyRole,
-        deedFullText: formatFullAnalysisAsText(result),
+        deedFullText: combinedDeedText,
         structuredAnalysis: result,
         textAnalysisSummary: null,
       };
     }
 
     if (textAnalysisResult) {
-      const deedNumMatch = deedTextInput.match(/رقم\s*الصك\s*[:：]?\s*([0-9٠-٩\/-]+)/);
-      const caseNumMatch = deedTextInput.match(/رقم\s*القضية\s*[:：]?\s*([0-9٠-٩\/-]+)/);
+      const parsedTextDeed = analyzeDeedTextToStructuredResult(deedTextInput, {
+        userPartyRole,
+      }) as HighAccuracyDeedAnalysis;
+      const c = parsedTextDeed.بيانات_القضية;
+      const p = parsedTextDeed.الاطراف;
+      const dl = parsedTextDeed.فحص_مدد_الاعتراض;
+      const standing = parsedTextDeed.الموقف_النظامي_الراهن;
+      const isFinalOrExceeded = Boolean(
+        dl?.isDeadlineExceeded ||
+          dl?.isFinalByText ||
+          dl?.isSupremeCourtFinal ||
+          standing?.هل_تجاوز_المدة
+      );
       return {
         id: deedSessionIdRef.current,
         sourceMode: 'text',
-        deedNumber: deedNumMatch?.[1],
-        caseNumber: caseNumMatch?.[1],
+        deedNumber: c?.رقم_الصك,
+        caseNumber: c?.رقم_القضية,
+        courtName: c?.المحكمة,
+        circuitName: c?.الدائرة,
+        caseType: c?.نوع_القضية,
+        hijriDate: c?.تاريخ_الصك_هجري,
+        plaintiff: p?.المدعي,
+        defendant: p?.المدعى_عليه,
+        verbatimVerdict: parsedTextDeed.منطوق_الحكم_حرفيا,
+        deadlineStatusLabel: standing?.الحالة || dl?.statusLabel || parsedTextDeed.هل_الحكم_نهائي,
+        isFinalOrDeadlineExceeded: isFinalOrExceeded,
         userPartyRole: userPartyRole,
         deedFullText: deedTextInput,
-        structuredAnalysis: null,
+        structuredAnalysis: parsedTextDeed,
         textAnalysisSummary: textAnalysisResult,
       };
     }
@@ -868,7 +898,7 @@ export const JudgmentDeedAnalyzerPage: React.FC<JudgmentDeedAnalyzerPageProps> =
   useEffect(() => {
     if (!onActiveDeedContextChange) return;
     onActiveDeedContextChange(buildCurrentChatContext());
-  }, [result, textAnalysisResult, userPartyRole, analyzedPartyRole]);
+  }, [result, rawExtractedDeedText, textAnalysisResult, userPartyRole, analyzedPartyRole]);
 
   const handleOpenDeedConsultation = () => {
     if (!checkCanUseSubscriberFeature('المحادثة والاستشارة المباشرة')) {

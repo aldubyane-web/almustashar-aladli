@@ -19,7 +19,6 @@ import {
   normalizeHighAccuracyDeedResult,
   normalizePostDeadlineAdvisory,
 } from './deedNormalization';
-import { generateIntelligentJudicialAdvisorReply } from './fallbackLegalAnalyzer';
 
 const M = MISSING_DATA_PLACEHOLDER;
 
@@ -1858,71 +1857,14 @@ export function explainSaudiStatuteArticleInBrowser(
 }
 
 /**
- * توليد رد استشاري تفاعلي مرتبط حرفياً بسياق الصك النشط وصفة المستخدم داخل المتصفح
+ * ردّ مهذّب ومختصر في حال تعذّر إتمام الاستشارة التفاعلية مؤقتاً (دون قوالب ثابتة مكررة)
  */
-export function buildDeedAwareChatReply(params: {
+export function buildDeedAwareChatReply(_params: {
   query: string;
   roleId: string;
   userPartyRole: UserPartyRole;
   deedContext?: ActiveDeedChatContext | null;
   analysis?: AnalysisResult | null;
 }): string {
-  const { query, roleId, userPartyRole, deedContext, analysis } = params;
-  const roleLabel = getUserPartyRoleLabel(userPartyRole);
-
-  if (deedContext) {
-    const deedNum =
-      deedContext.deedNumber && deedContext.deedNumber !== M ? deedContext.deedNumber : M;
-    const court = deedContext.courtName && deedContext.courtName !== M ? deedContext.courtName : M;
-    const verdict =
-      deedContext.verbatimVerdict && deedContext.verbatimVerdict !== M
-        ? deedContext.verbatimVerdict
-        : M;
-    const deadlineStatus = deedContext.deadlineStatusLabel || M;
-
-    const baseAdvisorAnswer = generateIntelligentJudicialAdvisorReply(query, roleId, {
-      summary: deedContext.deedFullText?.slice(0, 800),
-      caseNumber: deedContext.caseNumber || deedContext.deedNumber,
-      isUrgent: deedContext.structuredAnalysis?.فحص_مدد_الاعتراض?.isUrgent,
-    });
-
-    const roleDirective =
-      userPartyRole === 'plaintiff'
-        ? 'التوجيه المخصص لصالحك بصفتك (المدّعي): التركيز على تثبيت الحق المحكوم به وتنفيذه، أو الاعتراض/الالتماس النظامي على ما رُفض من طلباتك وفق وقائع الصك فقط.'
-        : userPartyRole === 'defendant'
-          ? 'التوجيه المخصص لصالحك بصفتك (المدّعى عليه): التركيز على أوجه القصور في التسبيب، والدفوع الشكلية والموضوعية، ومواعيد الاعتراض أو التماس إعادة النظر وطلب وقف التنفيذ وفق وقائع الصك فقط.'
-          : 'التحليل العام المتوازن للطرفين وفق وقائع الصك المرفق دون اختلاق.';
-
-    const headerLines = [
-      `بناءً على سياق الصك النشط حالياً (${deedNum !== M ? `صك رقم: ${deedNum}` : 'الصك المرفق'}${court !== M ? ` — ${court}` : ''}) وبصفتك المختارة: «${roleLabel}»:`,
-      roleDirective,
-      deadlineStatus !== M ? `• حالة المدة النظامية: ${deadlineStatus}` : '',
-      verdict !== M
-        ? `• المنطوق المرجعي في الصك: "${verdict.slice(0, 320)}${verdict.length > 320 ? '...' : ''}"`
-        : '',
-      '',
-      '────────────────────────',
-      '',
-      baseAdvisorAnswer,
-    ].filter((line) => line !== '');
-
-    return headerLines.join('\n');
-  }
-
-  return generateIntelligentJudicialAdvisorReply(
-    query,
-    roleId,
-    analysis
-      ? {
-          summary: analysis.caseSummary,
-          caseNumber: analysis.caseNumber,
-          parties: analysis.parties,
-          proceduralLegality: analysis.proceduralLegality,
-          charges: analysis.chargesAndStatutes,
-          evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
-          discrepancies: analysis.testimonyComparison,
-          isUrgent: analysis.detailedDeed?.appealDeadline?.isUrgent,
-        }
-      : undefined
-  );
+  return 'نعتذر منك، تعذّر إتمام الرد على استفسارك في هذه اللحظة بسبب ضغط مؤقت في الخدمة. يُرجى إعادة المحاولة بعد قليل وسنكون سعداء بمتابعة الحوار معك.';
 }

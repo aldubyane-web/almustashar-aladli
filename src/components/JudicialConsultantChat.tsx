@@ -17,13 +17,16 @@ import {
   ArrowRight,
   Printer,
   Users,
+  RefreshCw,
 } from 'lucide-react';
 import { ActiveDeedChatContext, AnalysisResult, UserPartyRole } from '../types/legal';
 import { getUserPartyRoleLabel } from '../utils/legalMemoTemplates';
 import { MISSING_DATA_PLACEHOLDER } from '../utils/saudiDeadlineChecker';
 import { printJudicialDocument } from '../utils/wordExport';
-import { chatWithJudicialConsultantClient } from '../utils/geminiClientService';
-import { buildDeedAwareChatReply } from '../utils/clientDeedAnalyzer';
+import {
+  chatWithJudicialConsultantClient,
+  POLITE_CHAT_UNAVAILABLE_REPLY,
+} from '../utils/geminiClientService';
 import { useAuthSubscription } from '../context/AuthSubscriptionContext';
 
 interface JudicialConsultantChatProps {
@@ -40,6 +43,9 @@ interface ChatMessage {
   text: string;
   time: string;
   roleId?: string;
+  isWelcome?: boolean;
+  isTemporaryError?: boolean;
+  retryPrompt?: string;
 }
 
 function isValidDisplayValue(val?: string | null): boolean {
@@ -77,10 +83,15 @@ function buildWelcomeMessage(
       ? `\n• حالة المدة والقطعية: ${deedContext.deadlineStatusLabel}`
       : '';
 
+    const pathsDescription = deedContext.isFinalOrDeadlineExceeded
+      ? 'التماس إعادة النظر عند تحقق شروطه، طلب النقض إن انطبق، التصحيح والتفسير، أو إجراءات التنفيذ والتسوية'
+      : 'الاعتراض، الاستئناف، التماس إعادة النظر، النقض، أو التسوية والمعالجة التنفيذية';
+
     return {
       id: `welcome-deed-${deedContext.id}`,
       role: 'model',
-      text: `مرحباً بك في الاستشارة التفاعلية المباشرة.\n\nتم ربط هذه الجلسة تلقائياً بملف ${deedNum}${courtPart}:\n• الصفة المختارة: ${roleDescription}${statusLine}\n\nيمكنك الآن سؤالي مباشرة عن:\n1. موقفك النظامي بدقة استناداً لوقائع الصك ومنطوقه دون أي إضافة.\n2. المخارج والحلول النظامية المتاحة (الاعتراض، الاستئناف، التماس إعادة النظر، النقض، أو التسوية والمعالجة التنفيذية).\n3. صياغة أو تعديل أي مذكرة أو لائحة أو رد أو التماس تطلبه مباشرة أثناء الحوار.`,
+      isWelcome: true,
+      text: `مرحباً بك في الاستشارة التفاعلية المباشرة.\n\nتم ربط هذه الجلسة تلقائياً بملف ${deedNum}${courtPart}:\n• الصفة المختارة: ${roleDescription}${statusLine}\n\nيمكنك الآن سؤالي مباشرة عن:\n1. موقفك النظامي بدقة استناداً لوقائع الصك ومنطوقه دون أي إضافة.\n2. المخارج والحلول النظامية المتاحة (${pathsDescription}).\n3. صياغة أو تعديل أي مذكرة أو لائحة أو رد أو التماس تطلبه مباشرة أثناء الحوار.`,
       time: 'الآن',
     };
   }
@@ -89,6 +100,7 @@ function buildWelcomeMessage(
     return {
       id: `welcome-analysis-${analysis.caseNumber || 'active'}`,
       role: 'model',
+      isWelcome: true,
       text: `مرحباً بك في الاستشارة التفاعلية المباشرة.\n\nتم ربط الجلسة بوقائع القضية رقم (${analysis.caseNumber || 'المحملة'}). تفضل بطرح سؤالك حول الموقف النظامي أو الدفوع أو طلب صياغة مذكرة مرتبطة بوقائع الملف.`,
       time: 'الآن',
     };
@@ -97,6 +109,7 @@ function buildWelcomeMessage(
   return {
     id: 'welcome-general',
     role: 'model',
+    isWelcome: true,
     text: 'مرحباً بك في المحادثة والاستشارة العدلية المباشرة وفق الأنظمة السعودية.\n\nيمكنك استشارتي في أي وقت حول:\n- إجراءات الاعتراض والاستئناف والتماس إعادة النظر والنقض ومواعيدها النظامية.\n- فحص مشروعية إجراءات الضبط والتفتيش وحجية الأدلة وفق نظام الإجراءات الجزائية ونظام الإثبات.\n- صياغة وتعديل المذكرات واللوائح القانونية والردود القضائية.\n\nكما يمكنك رفع صك حكم في صفحة «تحليل صك الحكم» ثم الانتقال مباشرة إلى هنا لمناقشة قضيتك.',
     time: 'الآن',
   };
@@ -243,6 +256,15 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         ];
       }
 
+      if (deedContext.isFinalOrDeadlineExceeded) {
+        return [
+          'لخّص الموقف النظامي والمخارج المتاحة بعد اكتساب هذا الحكم القطعية',
+          'ما أبرز نقاط القوة والضعف في تسبيب هذا الحكم؟',
+          'هل تنطبق حالات التماس إعادة النظر أو التصحيح والتفسير على هذا الصك؟',
+          'صُغ لي مذكرة مناسبة لوضع هذا الحكم النهائي الراهن',
+        ];
+      }
+
       return [
         'لخّص الموقف النظامي والمخارج العملية المتاحة في هذا الصك',
         'ما أبرز نقاط القوة والضعف في تسبيب هذا الحكم؟',
@@ -260,28 +282,54 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
     ];
   }, [deedContext, activePartyRole]);
 
-  const handleSend = async (textToSend?: string) => {
+  const handleSend = async (
+    textToSend?: string,
+    options?: { isRetry?: boolean; removeErrorMsgId?: string }
+  ) => {
     const text = (textToSend || inputText).trim();
     if (!text || isLoading) return;
     if (!checkCanUseSubscriberFeature('المحادثة والاستشارة المباشرة')) return;
 
-    const userMessage: ChatMessage = {
-      id: Date.now().toString(),
-      role: 'user',
-      text,
-      time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
-    };
+    const baseMessages = options?.removeErrorMsgId
+      ? messages.filter((m) => m.id !== options.removeErrorMsgId)
+      : messages;
 
-    const newHistory = [...messages, userMessage];
+    const newHistory: ChatMessage[] = options?.isRetry
+      ? baseMessages
+      : [
+          ...baseMessages,
+          {
+            id: Date.now().toString(),
+            role: 'user',
+            text,
+            time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+          },
+        ];
+
     setMessages(newHistory);
     if (!textToSend) setInputText('');
     setIsLoading(true);
 
+    const appendPoliteTemporaryApology = () => {
+      const apologyMsg: ChatMessage = {
+        id: `temp-err-${Date.now()}`,
+        role: 'model',
+        text: POLITE_CHAT_UNAVAILABLE_REPLY,
+        time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        roleId: selectedRole,
+        isTemporaryError: true,
+        retryPrompt: text,
+      };
+      setMessages([...newHistory, apologyMsg]);
+    };
+
     try {
-      const conversationHistory = newHistory.map((m) => ({
-        role: m.role,
-        text: m.text,
-      }));
+      const conversationHistory = newHistory
+        .filter((m) => !m.isWelcome && !m.isTemporaryError)
+        .map((m) => ({
+          role: m.role,
+          text: m.text,
+        }));
 
       const effectiveDeedContext = deedContext
         ? {
@@ -292,7 +340,8 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
 
       const persistConversation = (updatedMessages: ChatMessage[], replyText: string) => {
         if (!user || !user.emailVerified) return;
-        const firstUserMsg = updatedMessages.find((m) => m.role === 'user')?.text || text;
+        const cleanArchived = updatedMessages.filter((m) => !m.isTemporaryError);
+        const firstUserMsg = cleanArchived.find((m) => m.role === 'user')?.text || text;
         const deedNum = isValidDisplayValue(deedContext?.deedNumber)
           ? deedContext!.deedNumber!
           : isValidDisplayValue(deedContext?.caseNumber)
@@ -301,7 +350,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         const sessionTitle = deedNum
           ? `استشارة حول صك/قضية رقم ${deedNum}`
           : firstUserMsg.slice(0, 80);
-        const transcript = updatedMessages
+        const transcript = cleanArchived
           .map((m) => `${m.role === 'user' ? 'المستفيد' : 'المستشار العدلي'}:\n${m.text}`)
           .join('\n\n────────────────\n\n');
 
@@ -311,7 +360,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
           deedNumber: deedNum,
           partyRole: activePartyRole,
           lastMessagePreview: replyText.slice(0, 240),
-          messageCount: updatedMessages.length,
+          messageCount: cleanArchived.length,
           transcriptText: transcript,
         })
           .then((docId) => {
@@ -322,7 +371,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
           .catch(() => {});
       };
 
-      const finalReplyText = await chatWithJudicialConsultantClient({
+      const response = await chatWithJudicialConsultantClient({
         messages: conversationHistory,
         roleId: selectedRole,
         modelChoice,
@@ -331,58 +380,23 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         analysis,
       });
 
+      if (response.isTemporaryError) {
+        appendPoliteTemporaryApology();
+        return;
+      }
+
       const replyMsg: ChatMessage = {
         id: (Date.now() + 1).toString(),
         role: 'model',
-        text: finalReplyText,
+        text: response.reply,
         time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
         roleId: selectedRole,
       };
       const updatedMessages = [...newHistory, replyMsg];
       setMessages(updatedMessages);
-      persistConversation(updatedMessages, finalReplyText);
+      persistConversation(updatedMessages, response.reply);
     } catch {
-      const fallbackReply = buildDeedAwareChatReply({
-        query: text,
-        roleId: selectedRole,
-        userPartyRole: activePartyRole,
-        deedContext,
-        analysis,
-      });
-
-      const fallbackMsg: ChatMessage = {
-        id: (Date.now() + 1).toString(),
-        role: 'model',
-        text: fallbackReply,
-        time: new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
-        roleId: selectedRole,
-      };
-      const updatedMessages = [...newHistory, fallbackMsg];
-      setMessages(updatedMessages);
-
-      if (user && user.emailVerified) {
-        const deedNum = isValidDisplayValue(deedContext?.deedNumber)
-          ? deedContext!.deedNumber!
-          : isValidDisplayValue(deedContext?.caseNumber)
-            ? deedContext!.caseNumber!
-            : analysis?.caseNumber || '';
-        const transcript = updatedMessages
-          .map((m) => `${m.role === 'user' ? 'المستفيد' : 'المستشار العدلي'}:\n${m.text}`)
-          .join('\n\n────────────────\n\n');
-        saveConsultationToArchive({
-          consultationId: activeConsultationDocIdRef.current,
-          title: deedNum ? `استشارة حول صك/قضية رقم ${deedNum}` : text.slice(0, 80),
-          deedNumber: deedNum,
-          partyRole: activePartyRole,
-          lastMessagePreview: fallbackReply.slice(0, 240),
-          messageCount: updatedMessages.length,
-          transcriptText: transcript,
-        })
-          .then((docId) => {
-            if (docId) activeConsultationDocIdRef.current = docId;
-          })
-          .catch(() => {});
-      }
+      appendPoliteTemporaryApology();
     } finally {
       setIsLoading(false);
     }
@@ -716,15 +730,36 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
               className={`max-w-[88%] rounded-2xl p-4 text-xs sm:text-sm leading-relaxed ${
                 msg.role === 'user'
                   ? 'bg-gradient-to-r from-amber-700 to-amber-800 text-white rounded-tl-none shadow-md'
-                  : 'bg-slate-950/95 border border-slate-800 text-slate-200 rounded-tr-none shadow-sm'
+                  : msg.isTemporaryError
+                    ? 'bg-amber-950/35 border border-amber-700/50 text-amber-100 rounded-tr-none shadow-sm'
+                    : 'bg-slate-950/95 border border-slate-800 text-slate-200 rounded-tr-none shadow-sm'
               }`}
             >
               <div className="whitespace-pre-wrap font-sans">{msg.text}</div>
 
+              {msg.isTemporaryError && msg.retryPrompt && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() =>
+                      handleSend(msg.retryPrompt, {
+                        isRetry: true,
+                        removeErrorMsgId: msg.id,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700/80 hover:bg-amber-600 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>إعادة المحاولة</span>
+                  </button>
+                </div>
+              )}
+
               {/* Bottom metadata */}
               <div className="mt-2.5 pt-2 border-t border-white/10 flex items-center justify-between gap-3 text-[10px] text-slate-400">
                 <span>{msg.time}</span>
-                {msg.role === 'model' && (
+                {msg.role === 'model' && !msg.isTemporaryError && (
                   <div className="flex items-center gap-3">
                     {msg.text.length > 260 && (
                       <button

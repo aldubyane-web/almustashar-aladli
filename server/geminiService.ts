@@ -879,6 +879,46 @@ ${documentText || '[مرفق ملف صك الحكم بصيغة PDF أو صورة
   return safeExtractJsonObject(outputText);
 }
 
+function slicePreservingHeadAndTail(text: string, maxChars: number): string {
+  const cleaned = String(text || '').trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  const headSize = Math.floor(maxChars * 0.6);
+  const tailSize = maxChars - headSize;
+  return `${cleaned.slice(0, headSize)}\n\n[... تم اختصار منتصف النص للحفاظ على البداية والنهاية الكاملتين ...]\n\n${cleaned.slice(-tailSize)}`;
+}
+
+function detectFinalityForChatContext(
+  deedContext?: Record<string, any> | null,
+  analysis?: Record<string, any> | null
+): boolean {
+  if (deedContext?.isFinalOrDeadlineExceeded) return true;
+  const dl = deedContext?.structuredAnalysis?.فحص_مدد_الاعتراض;
+  if (dl?.isFinalByText || dl?.isDeadlineExceeded || dl?.isSupremeCourtFinal) return true;
+  const explicitFlag = String(deedContext?.structuredAnalysis?.هل_الحكم_نهائي || '');
+  if (/^\s*نعم\b/u.test(explicitFlag) && !/غير\s+نهائي|لم\s+يكتسب/u.test(explicitFlag)) return true;
+
+  const combined = [
+    deedContext?.deadlineStatusLabel,
+    deedContext?.structuredAnalysis?.حالة_الصيغة_التنفيذية,
+    deedContext?.structuredAnalysis?.الصفة_النهائية,
+    deedContext?.structuredAnalysis?.الموقف_النظامي_الراهن?.الحالة,
+    deedContext?.deedFullText ? String(deedContext.deedFullText).slice(-4000) : '',
+    analysis?.detailedDeed?.currentStanding?.status,
+    analysis?.detailedDeed?.verdict?.executability,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const stripped = combined.replace(
+    /(?:غير\s+نهائي|ليس\s+نهائي(?:اً)?|غير\s+قطعي|لم\s+يكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية)|لم\s+تكتسب\s+(?:الصفة\s+)?(?:القطعية|النهائية))/gu,
+    ' '
+  );
+
+  return /اكتسب\s+(?:الحكم\s+)?(?:الصفة\s+)?(?:النهائية|القطعية)|اكتسبت\s+(?:الصفة\s+)?(?:النهائية|القطعية)|مكتسب(?:ة)?\s+(?:لل)?قطعية|أصبح\s+(?:الحكم\s+)?نهائياً|حاز\s+قوة\s+الأمر\s+المقضي|بمضي\s+المدة|بمضي\s+مدة\s+الاعتراض|فوات\s+مدة\s+الاعتراض|الصيغة\s+التنفيذية|يُطلب\s+من\s+كافة\s+الوزارات|يطلب\s+من\s+كافة\s+الوزارات|واجب\s+النفاذ|واجب\s+التنفيذ|حكم\s+نهائي|نهائي\s+بات|المحكمة\s+العليا/u.test(
+    stripped
+  );
+}
+
 export async function chatWithJudicialConsultantOnServer(params: {
   messages: Array<{ role: 'user' | 'model'; text: string }>;
   roleId: string;
@@ -893,14 +933,18 @@ export async function chatWithJudicialConsultantOnServer(params: {
   );
   const partyRoleGuidance = buildPartyRoleGuidance(resolvedPartyRole);
   const today = getTodaySaudiDates();
+  const isFinalJudgment = detectFinalityForChatContext(deedContext, analysis);
 
-  let roleInstruction = SYSTEM_INSTRUCTION;
+  let specialistFocus = 'أنت مستشار قضائي وقانوني سعودي خبير في جميع الأنظمة العدلية (المرافعات الشرعية، الإجراءات الجزائية، الإثبات، المعاملات المدنية، المحاكم التجارية، العمل، الأحوال الشخصية، والتنفيذ).';
   if (roleId === 'procedural_defense') {
-    roleInstruction = `${SYSTEM_INSTRUCTION}\nأنت "مستشار الدفوع الجزائية ومشروعية الضبط الجنائي" المتخصص في فحص بطلانات الاستيقاف والقبض والتفتيش (المواد 30، 35، 40، 41) ومدد التوقيف (المواد 35، 113، 114 من نظام الإجراءات الجزائية).`;
+    specialistFocus =
+      'أنت مستشار متخصص في الدفوع الجزائية ومشروعية إجراءات الضبط الجنائي والاستيقاف والقبض والتفتيش ومدد التوقيف وفق نظام الإجراءات الجزائية السعودي، مع قدرتك الكاملة على الإجابة عن أي سؤال في سائر الأنظمة السعودية إذا كان الصك غير جزائي.';
   } else if (roleId === 'evidence_law') {
-    roleInstruction = `${SYSTEM_INSTRUCTION}\nأنت "خبير نظام الإثبات السعودي وحجية الأدلة (المرسوم م/43)" المتخصص في الإقرار (المواد 14-20) والدليل الرقمي (53-64) والمحررات والشهود (25-80).`;
+    specialistFocus =
+      'أنت خبير في نظام الإثبات السعودي (المرسوم الملكي م/43) وحجية الإقرار والدليل الرقمي والمحررات والشهود وتقارير الخبرة.';
   } else if (roleId === 'prosecution_counsel') {
-    roleInstruction = `${SYSTEM_INSTRUCTION}\nأنت "مستشار النيابة العامة وصياغة اللوائح الجزائية" المتخصص في تكييف الأفعال الجرمية وتقييم كفاية أدلة الاتهام وفق الأنظمة السعودية.`;
+    specialistFocus =
+      'أنت مستشار متخصص في التكييف النظامي وتقييم الأدلة وصياغة اللوائح والمذكرات القضائية وفق الأنظمة السعودية.';
   }
 
   const hasActiveDeed = Boolean(
@@ -909,56 +953,76 @@ export async function chatWithJudicialConsultantOnServer(params: {
         deedContext.structuredAnalysis ||
         deedContext.textAnalysisSummary ||
         deedContext.deedNumber ||
-        deedContext.caseNumber)
+        deedContext.caseNumber ||
+        deedContext.verbatimVerdict)
   );
 
-  roleInstruction = `
-${roleInstruction}
+  const finalityDirective = isFinalJudgment
+    ? `
+تنبيه قطعي ملزم بشأن حالة هذا الحكم:
+- الحكم المرفق في هذه الجلسة «نهائي / مكتسب للقطعية أو واجب التنفيذ» (أو انقضت مهلة استئنافه النظامية).
+- يُمنع منعاً باتاً اقتراح تقديم لائحة استئناف عادية أو ذكر مهلة (30 يوماً) أو (10 أيام) للاعتراض بالاستئناف وكأن الحكم ابتدائي لم يكتسب القطعية!
+- وجّه إجاباتك بوضوح وفق وضعه الفعلي كحكم نهائي/واجب التنفيذ، وناقش عند الحاجة المسارات النظامية الملائمة لما بعد القطعية فقط (مثل: التماس إعادة النظر عند تحقق إحدى الحالات الحصرية في المادة 200 مرافعات أو 204 إجراءات جزائية، طلب النقض أمام المحكمة العليا إذا كان الصك استئنافياً وضمن المهلة، طلب التصحيح أو التفسير للمواد 171-173 عند وجود خطأ مادي أو لبس في المنطوق، أو إجراءات التنفيذ / منازعة التنفيذ / التسوية والصلح التنفيذي عبر منصة تراضي).`
+    : `
+التوافق مع حالة الحكم والمدة:
+- راعِ دائماً درجة الحكم المذكورة في الصك (ابتدائي ضمن المدة / مستأنف / مكتسب القطعية / واجب التنفيذ) ولا تذكر مهلة الاستئناف (30 يوماً أو 10 أيام) إلا إذا كان الحكم ابتدائياً ولم يكتسب القطعية فعلاً.`;
 
+  const roleInstruction = `${SYSTEM_INSTRUCTION}
+
+${specialistFocus}
 تاريخ اليوم المرجعي: ${today.gregorianISO} ميلادي (الموافق ${today.hijriFormatted}).
 ${partyRoleGuidance}
+${finalityDirective}
 
-قواعد الاستشارة التفاعلية المباشرة وصياغة المذكرات أثناء الحوار:
-1. الالتزام الحرفي الكامل بنص الصك المرفق ووقائعه دون أي اختلاق، وأي معلومة غير موجودة اكتب لها: ${MISSING_DATA_PLACEHOLDER}.
-2. التوجيه الدقيق وفق صفة المستخدم المختارة استناداً لوقائع الصك والأنظمة السعودية المعمول بها فقط.
-3. اقتراح الحلول والمخارج النظامية العملية (ضمن مدة الاعتراض أو مسارات ما بعد فوات المدة: التماس إعادة النظر م 200 / النقض م 193 / التصحيح والتفسير م 171-173 / التنفيذ ومنصة تراضي).
-4. عند طلب صياغة أو تعديل مذكرة أو لائحة، صُغها مباشرة بلغة عربية قضائية رصينة وجاهزة للنسخ والاستخدام دون ذكر أي أسماء محركات أو مصطلحات تقنية.
-`;
+أسلوب الحوار التفاعلي المباشر (قواعد صارمة ومُلزمة):
+1. حوار طبيعي حقيقي ومباشر (أخذ وعطاء): أجب مباشرةً على سؤال المستخدم الحالي بأسلوب استشاري عربي فصيح وواضح وودود، واستفد من سجل الرسائل السابقة في المحادثة لمتابعة النقاش وتعميقه دون تكرار ما سبق ذكره.
+2. يُحظر تماماً استخدام أي قالب نصي جامد أو متكرر: لا تكرر أبداً الهيكل الثابت («1. التكييف النظامي / 2. المرتكزات النظامية الإلزامية / 3. التوجيه الاستراتيجي الموصى به») كإجابة موحدة لكل سؤال؛ بل خصّص شكل الرد وطوله وتفصيله بحسب طبيعة سؤال المستخدم بالضبط (سؤال قصير = إجابة مركزة ومباشرة، سؤال تفصيلي = تحليل معمق، طلب صياغة مذكرة = مسودة قضائية متكاملة).
+3. القراءة الشاملة والدقة الحرفية للصك: اعتمد على نص الصك الكامل المرفق في الجلسة (الأطراف بأسمائهم الكاملة، رقم الصك والقضية، المحكمة والدائرة، الوقائع، الضبط، الأسباب، المنطوق حرفياً، المبالغ المالية، الصفة المختارة، وحالة القطعية). لا تختلق وقائع أو مواد نظامية غير موجودة؛ وإذا كانت معلومة غير مذكورة في الصك فوضّح أنها غير واردة في النص واطلبها من المستخدم إن كانت مؤثرة.
+4. التكيف مع نوع القضية: إذا كانت القضية حقوقية أو تجارية أو مقاولات أو أحوال شخصية أو عمالية، فلا تخلطها بمواد «نظام الإجراءات الجزائية» أو «القبض والتفتيش» إلا إذا سأل المستخدم عنها صراحة.
+5. نقطة متابعة ذكية عند الحاجة: في ختام ردك (متى كان ذلك مفيداً لاستكمال الصورة أو مساعدة المستخدم خطوة بخطوة)، اطرح سؤالاً واحداً محدداً ومفيداً أو اقترح خطوة تالية عملية مرتبطة بسؤاله ووقائع صكه، دون إطالة مفتعلة.
+6. عند طلب صياغة أو تعديل مذكرة أو لائحة أو رد: صُغها مباشرة بصياغة قضائية سعودية رصينة وجاهزة للنسخ ومبنية حصراً على وقائع الصك وحالته النظامية الفعلية، مع تذييلها بتنبيه موجز بضرورة مراجعة محامٍ مرخص قبل التقديم الرسمي.`;
 
-  const formattedContents: any[] = [];
+  const formattedContents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+
   if (hasActiveDeed && deedContext) {
     const deedSections: string[] = [
-      `[ملف الصك والقضية النشطة محل الاستشارة — التزم بحرفيته دون أي اختلاق]:`,
-      `- صفة المستفيد المختارة: ${
+      `[بيانات الصك والقضية النشطة في هذه المحادثة — مرجعك الأساسي الحرفي]:`,
+      `- الصفة المختارة للمستخدم: ${
         resolvedPartyRole === 'plaintiff'
           ? 'المدّعي'
           : resolvedPartyRole === 'defendant'
             ? 'المدّعى عليه'
-            : 'غير محدد (تحليل متوازن)'
+            : 'غير محدد (توجيه متوازن)'
       }`,
+      `- هل الحكم نهائي/مكتسب القطعية أو متجاوز لمدة الاستئناف: ${isFinalJudgment ? 'نعم — حكم نهائي / مكتسب القطعية أو واجب التنفيذ' : 'لم يثبت اكتساب القطعية بعد (راجع التفاصيل أدناه)'}`,
     ];
     if (deedContext.deedNumber) deedSections.push(`- رقم الصك: ${deedContext.deedNumber}`);
     if (deedContext.caseNumber) deedSections.push(`- رقم القضية: ${deedContext.caseNumber}`);
     if (deedContext.courtName) deedSections.push(`- المحكمة: ${deedContext.courtName}`);
     if (deedContext.circuitName) deedSections.push(`- الدائرة القضائية: ${deedContext.circuitName}`);
+    if (deedContext.caseType) deedSections.push(`- نوع القضية: ${deedContext.caseType}`);
     if (deedContext.hijriDate) deedSections.push(`- تاريخ الصك الهجري: ${deedContext.hijriDate}`);
     if (deedContext.plaintiff) deedSections.push(`- المدّعي: ${deedContext.plaintiff}`);
     if (deedContext.defendant) deedSections.push(`- المدّعى عليه: ${deedContext.defendant}`);
     if (deedContext.deadlineStatusLabel) {
-      deedSections.push(`- حالة مدة الاعتراض والقطعية: ${deedContext.deadlineStatusLabel}`);
+      deedSections.push(`- حالة المدة والقطعية: ${deedContext.deadlineStatusLabel}`);
     }
     if (deedContext.verbatimVerdict) {
       deedSections.push(`\n[منطوق الحكم حرفياً]:\n${deedContext.verbatimVerdict}`);
     }
     if (deedContext.deedFullText) {
-      deedSections.push(`\n[النص الكامل للصك]:\n${String(deedContext.deedFullText).slice(0, 28000)}`);
+      deedSections.push(
+        `\n[النص الكامل للصك / الوثيقة]:\n${slicePreservingHeadAndTail(String(deedContext.deedFullText), 42000)}`
+      );
     }
     if (deedContext.textAnalysisSummary) {
-      deedSections.push(`\n[نتيجة تحليل الصك]:\n${String(deedContext.textAnalysisSummary).slice(0, 12000)}`);
+      deedSections.push(
+        `\n[ملخص التحليل النصي للصك]:\n${slicePreservingHeadAndTail(String(deedContext.textAnalysisSummary), 12000)}`
+      );
     }
     if (deedContext.structuredAnalysis && typeof deedContext.structuredAnalysis === 'object') {
       deedSections.push(
-        `\n[بيانات التحليل المنظم للصك]:\n${JSON.stringify(deedContext.structuredAnalysis, null, 2).slice(0, 24000)}`
+        `\n[التحليل البنيوي المستخرج من الصك]:\n${JSON.stringify(deedContext.structuredAnalysis, null, 2).slice(0, 22000)}`
       );
     }
 
@@ -966,7 +1030,7 @@ ${partyRoleGuidance}
       role: 'user',
       parts: [
         {
-          text: `${deedSections.join('\n')}\n\nاعتمد هذا الصك ونتيجة تحليله وصفة المستفيد المختارة مرجعاً حصرياً وحرفياً لجميع الإجابات والمذكرات في هذه الجلسة.`,
+          text: `${deedSections.join('\n')}\n\nاعتمد كامل معطيات هذا الصك وحالة الحكم والصفة المختارة للإجابة التفاعلية المباشرة على أسئلة المستخدم في هذه الجلسة دون قوالب مكررة.`,
         },
       ],
     });
@@ -974,7 +1038,7 @@ ${partyRoleGuidance}
       role: 'model',
       parts: [
         {
-          text: 'تم استيعاب كامل بيانات الصك ووقائعه ومنطوقه ونتيجة تحليله وصفة المستفيد المختارة، وسألتزم حرفياً بما ورد في الصك دون إضافة أو اختلاق.',
+          text: 'اطلعت على كامل بيانات الصك ووقائعه وأسبابه ومنطوقه وحالة قطعيّته، وأنا جاهز للحوار المباشر والإجابة عن كل سؤال يطرحه المستفيد بدقة.',
         },
       ],
     });
@@ -982,34 +1046,53 @@ ${partyRoleGuidance}
     const compactCase = {
       summary: analysis.caseSummary,
       caseNumber: analysis.caseNumber,
+      jurisdiction: analysis.jurisdiction,
       parties: analysis.parties,
       proceduralLegality: analysis.proceduralLegality,
       charges: analysis.chargesAndStatutes,
       evidence: analysis.evidenceEvaluationUnderSaudiEvidenceLaw,
       discrepancies: analysis.testimonyComparison,
+      deedVerdict: analysis.deedVerdict,
+      detailedDeed: analysis.detailedDeed,
+      isFinalJudgment,
       userPartyRole: resolvedPartyRole,
     };
     formattedContents.push({
       role: 'user',
-      parts: [{ text: `[معطيات القضية محل الاستشارة]:\n${JSON.stringify(compactCase, null, 2)}` }],
+      parts: [{ text: `[معطيات الملف محل الاستشارة]:\n${JSON.stringify(compactCase, null, 2).slice(0, 32000)}` }],
     });
     formattedContents.push({
       role: 'model',
-      parts: [{ text: 'علمت وقائع القضية ومعطياتها، وأنا جاهز لتقديم الاستشارة النظامية المسببة.' }],
+      parts: [{ text: 'اطلعت على كامل وقائع الملف ومعطياته، وأنا جاهز للحوار المباشر والإجابة عن أسئلتك بدقة.' }],
     });
   }
 
-  const cleanHistory = (Array.isArray(messages) ? messages : []).filter(
-    (m) => m && typeof m.text === 'string' && m.text.trim()
-  );
-  let startedWithUser = false;
+  // Filter out empty messages and strip any leading model welcome messages so turns always start with 'user'
+  const cleanHistory = (Array.isArray(messages) ? messages : [])
+    .filter((m) => m && typeof m.text === 'string' && m.text.trim())
+    .map((m) => ({
+      role: (m.role === 'user' ? 'user' : 'model') as 'user' | 'model',
+      text: m.text.trim(),
+    }));
+
+  let seenUserTurn = false;
   for (const msg of cleanHistory) {
-    const normalizedRole = msg.role === 'user' ? 'user' : 'model';
-    if (!startedWithUser && normalizedRole === 'model' && formattedContents.length === 0) {
+    if (!seenUserTurn && msg.role === 'model') {
       continue;
     }
-    if (normalizedRole === 'user') startedWithUser = true;
-    formattedContents.push({ role: normalizedRole, parts: [{ text: msg.text }] });
+    if (msg.role === 'user') seenUserTurn = true;
+
+    const prev = formattedContents[formattedContents.length - 1];
+    if (prev && prev.role === msg.role) {
+      // Coalesce consecutive messages of the same role to preserve strict user/model alternation required by Gemini
+      prev.parts.push({ text: msg.text });
+    } else {
+      formattedContents.push({ role: msg.role, parts: [{ text: msg.text }] });
+    }
+  }
+
+  if (formattedContents.length === 0 || formattedContents[formattedContents.length - 1].role !== 'user') {
+    return null;
   }
 
   const selectedModel =
@@ -1021,7 +1104,7 @@ ${partyRoleGuidance}
     contents: formattedContents,
     systemInstruction: roleInstruction,
     preferredModel: selectedModel,
-    zeroTemperature: true,
+    zeroTemperature: false,
   });
 
   return reply && reply.trim() ? reply.trim() : null;

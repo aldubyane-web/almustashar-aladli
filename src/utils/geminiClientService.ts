@@ -41,7 +41,6 @@ import { generateSaudiLegalAnalysisFallback } from './fallbackLegalAnalyzer';
 import {
   analyzeDeedTextToFormattedReport,
   analyzeDeedTextToStructuredResult,
-  buildDeedAwareChatReply,
   expandDeedDetailsInBrowser,
   explainSaudiStatuteArticleInBrowser,
   extractTextFromPdfFileInBrowser,
@@ -210,7 +209,7 @@ export async function analyzeJudgmentDeedClient(params: {
   fileName?: string;
   documentText?: string;
   userPartyRole?: UserPartyRole;
-}): Promise<{ result: any; totalPages?: number }> {
+}): Promise<{ result: any; totalPages?: number; extractedText?: string }> {
   const resolvedPartyRole = normalizeUserPartyRole(params.userPartyRole) as UserPartyRole;
   const hasFile = Boolean(params.fileBase64 && params.fileBase64.trim());
   const hasText = Boolean(params.documentText && params.documentText.trim().length >= 20);
@@ -335,7 +334,11 @@ export async function analyzeJudgmentDeedClient(params: {
       }
     }
 
-    return { result: normalized, totalPages };
+    return {
+      result: normalized,
+      totalPages,
+      extractedText: cleanLocalPdfText || params.documentText || undefined,
+    };
   }
 
   if (serverRes?.errorCode === 'UNREADABLE_FILE' && serverRes.errorMessage) {
@@ -349,6 +352,7 @@ export async function analyzeJudgmentDeedClient(params: {
         userPartyRole: resolvedPartyRole,
         fileName: params.fileName,
       }),
+      extractedText: params.documentText,
     };
   }
 
@@ -370,6 +374,7 @@ export async function analyzeJudgmentDeedClient(params: {
           fileName: params.file.name,
         }),
         totalPages: extractedPdf.totalPages,
+        extractedText: extractedPdf.text,
       };
     }
 
@@ -562,6 +567,14 @@ export async function analyzeGeneralDocumentClient(payload: {
   );
 }
 
+export const POLITE_CHAT_UNAVAILABLE_REPLY =
+  'نعتذر منك، تعذّر إتمام الرد على استفسارك في هذه اللحظة بسبب ضغط مؤقت في الخدمة. يُرجى إعادة المحاولة بعد قليل وسنكون سعداء بمتابعة الحوار معك.';
+
+export interface ChatConsultationResponse {
+  reply: string;
+  isTemporaryError: boolean;
+}
+
 /**
  * 5) المحادثة الاستشارية التفاعلية متعددة الأدوار عبر الخادم
  */
@@ -572,7 +585,7 @@ export async function chatWithJudicialConsultantClient(params: {
   userPartyRole?: UserPartyRole;
   deedContext?: ActiveDeedChatContext | null;
   analysis?: AnalysisResult | null;
-}): Promise<string> {
+}): Promise<ChatConsultationResponse> {
   const resolvedPartyRole = normalizeUserPartyRole(
     params.userPartyRole || params.deedContext?.userPartyRole
   ) as UserPartyRole;
@@ -587,18 +600,16 @@ export async function chatWithJudicialConsultantClient(params: {
   });
 
   if (serverRes?.reply && serverRes.reply.trim()) {
-    return serverRes.reply.trim();
+    return {
+      reply: serverRes.reply.trim(),
+      isTemporaryError: false,
+    };
   }
 
-  const cleanHistory = params.messages.filter((m) => m && typeof m.text === 'string' && m.text.trim());
-  const lastUserMsg = cleanHistory[cleanHistory.length - 1]?.text || '';
-  return buildDeedAwareChatReply({
-    query: lastUserMsg,
-    roleId: params.roleId,
-    userPartyRole: resolvedPartyRole,
-    deedContext: params.deedContext,
-    analysis: params.analysis,
-  });
+  return {
+    reply: POLITE_CHAT_UNAVAILABLE_REPLY,
+    isTemporaryError: true,
+  };
 }
 
 /**
