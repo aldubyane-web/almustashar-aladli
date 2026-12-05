@@ -18,6 +18,8 @@ import { getTodaySaudiDates, MISSING_DATA_PLACEHOLDER } from './saudiDeadlineChe
 
 const EXTERNAL_FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
 let isBrowserPrimaryQuotaExhausted = false;
+let isVertexGemini4Unsupported = false;
+let isDeveloperGemini4Unsupported = false;
 
 type BrowserEndpointMode = 'developer' | 'vertex';
 let resolvedBrowserEndpointMode: BrowserEndpointMode | null = null;
@@ -41,13 +43,18 @@ function sanitizeBrowserGeminiKey(raw: string | undefined): string {
     raw
       .replace(/\r/g, '\n')
       .split('\n')
-      .map((line) => line.replace(/[`'"]/g, '').trim())
+      .map((line) =>
+        line
+          .replace(/^\s*(?:export\s+)?(?:VITE_)?GEMINI_API_KEY\s*[:=]\s*/i, '')
+          .replace(/[`'"]/g, '')
+          .trim()
+      )
       .find((line) => line.length > 0 && !line.startsWith('```')) || '';
   if (
-    firstLine.length > 10 &&
+    firstLine.length >= 20 &&
     firstLine !== 'dummy-fallback-key' &&
     firstLine !== 'MY_GEMINI_API_KEY' &&
-    !/\s/.test(firstLine)
+    !/[\s=:]/.test(firstLine)
   ) {
     return firstLine;
   }
@@ -100,10 +107,12 @@ function createBrowserGeminiClients(): Array<{ mode: BrowserEndpointMode; client
   if (!apiKey) return [];
 
   const isAqKey = apiKey.startsWith('AQ.');
+  // مفاتيح AQ. تعمل على Vertex AI Express (aiplatform.googleapis.com) أولاً
+  // بينما مفاتيح AIza... تعمل على Gemini Developer API (generativelanguage.googleapis.com)
   const modes: BrowserEndpointMode[] = isAqKey
-    ? resolvedBrowserEndpointMode === 'vertex'
-      ? ['vertex', 'developer']
-      : ['developer', 'vertex']
+    ? resolvedBrowserEndpointMode === 'developer'
+      ? ['developer', 'vertex']
+      : ['vertex', 'developer']
     : ['developer'];
 
   return modes.map((mode) => ({
@@ -208,7 +217,7 @@ function classifyBrowserGeminiError(err: any): {
       errorCode: 'NO_BROWSER_GEMINI_KEY',
       httpStatus: null,
       errorMessage:
-        'مفتاح VITE_GEMINI_API_KEY غير موجود داخل حزمة البناء الثابتة. تأكد من وجود Secret باسم GEMINI_API_KEY أو VITE_GEMINI_API_KEY في GitHub Secrets وإعادة تشغيل النشر.',
+        'مفتاح VITE_GEMINI_API_KEY غير موجود أو بصيغة غير صالحة داخل حزمة البناء الثابتة. تأكد من حفظ المفتاح الخام (يبدأ بـ AIza أو AQ.) في GitHub Secrets دون علامات اقتباس أو اسم المتغير ثم أعد النشر.',
     };
   }
   if (lower.includes('reported as leaked') || lower.includes('key was leaked')) {
@@ -225,7 +234,7 @@ function classifyBrowserGeminiError(err: any): {
       errorMessage: rawMessage,
     };
   }
-  if (lower.includes('service_disabled') || lower.includes('aiplatform.googleapis.com')) {
+  if (lower.includes('service_disabled') || lower.includes('has not been used in project')) {
     return {
       errorCode: 'SERVICE_DISABLED',
       httpStatus: httpStatus || 403,
@@ -235,13 +244,15 @@ function classifyBrowserGeminiError(err: any): {
   if (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
+    lower.includes('access_token_type_unsupported') ||
+    lower.includes('unauthenticated') ||
     lower.includes('permission_denied') ||
     httpStatus === 403 ||
     httpStatus === 401
   ) {
     return {
       errorCode: 'AUTH_ERROR',
-      httpStatus: httpStatus || 403,
+      httpStatus: httpStatus || 401,
       errorMessage: rawMessage,
     };
   }
@@ -279,15 +290,48 @@ function classifyBrowserGeminiError(err: any): {
   };
 }
 
-function isFatalKeyError(errMsg: string): boolean {
+function isGloballyFatalKeyError(errMsg: string): boolean {
   const lower = errMsg.toLowerCase();
   return (
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
     lower.includes('reported as leaked') ||
+    lower.includes('key was leaked') ||
     lower.includes('http_referrer_blocked') ||
     lower.includes('requests from referer')
   );
+}
+
+function isEndpointAuthOrServiceError(errMsg: string, httpStatus: number | null): boolean {
+  const lower = errMsg.toLowerCase();
+  return (
+    httpStatus === 401 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('access_token_type_unsupported') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('service_disabled') ||
+    lower.includes('has not been used in project')
+  );
+}
+
+function getArabicGuidanceForErrorCode(errorCode: string, keyType: string): string {
+  switch (errorCode) {
+    case 'NO_BROWSER_GEMINI_KEY':
+      return 'تأكد من وجود Secret باسم GEMINI_API_KEY أو VITE_GEMINI_API_KEY في GitHub Secrets بقيمة المفتاح الخام فقط، ثم أعد تشغيل النشر.';
+    case 'API_KEY_LEAKED_REVOKED':
+      return 'تم إلغاء هذا المفتاح من Google لأنه مكشوف؛ أنشئ مفتاحاً جديداً من Google AI Studio وقيّده بنطاق https://advisor.alzubyani.com/* ثم حدّث GitHub Secret.';
+    case 'HTTP_REFERRER_BLOCKED':
+      return 'قيود النطاق (HTTP Referrer) على المفتاح تمنع https://advisor.alzubyani.com/* — أضف النطاق ضمن النطاقات المسموحة في Google Cloud Credentials.';
+    case 'AUTH_ERROR':
+      return keyType.startsWith('AQ.')
+        ? 'المفتاح يبدأ بـ AQ. (Vertex Express) ورفضه الخادم؛ يُنصح باستخدام مفتاح Gemini Developer API يبدأ بـ AIza من aistudio.google.com/apikey وتقييده بـ https://advisor.alzubyani.com/*.'
+        : 'مفتاح API غير صالح أو منتهي الصلاحية في GitHub Secrets؛ أنشئ مفتاح Gemini API صالح (AIza...) من Google AI Studio وحدّث GitHub Secret ثم أعد النشر.';
+    case 'SERVICE_DISABLED':
+      return 'خدمة Generative Language API أو Vertex AI غير مفعّلة على مشروع Google Cloud المرتبط بهذا المفتاح.';
+    case 'QUOTA_EXHAUSTED':
+      return 'تم بلوغ حد الحصة المجانية/الطلبات في الدقيقة لهذا المفتاح؛ انتظر قليلاً أو فعّل الفوترة للمشروع.';
+    default:
+      return 'راجع تفاصيل الرد أعلاه وسجل المتصفح (Console) للتحقق من إعدادات المفتاح في GitHub Secrets.';
+  }
 }
 
 export function formatDirectGeminiDiagnosticForDisplay(diag: DirectGeminiDiagnostic): string {
@@ -295,12 +339,13 @@ export function formatDirectGeminiDiagnosticForDisplay(diag: DirectGeminiDiagnos
     `مسار الاتصال: اتصال مباشر من المتصفح (GitHub Pages)`,
     `حالة المفتاح: ${diag.keyConfigured ? `متوفر (${diag.keyType})` : 'غير موجود في البناء (MISSING)'}`,
     `رمز الخطأ: ${diag.errorCode}${diag.httpStatus ? ` (HTTP ${diag.httpStatus})` : ''}`,
+    `التوجيه المقترح: ${getArabicGuidanceForErrorCode(diag.errorCode, diag.keyType)}`,
   ];
   if (diag.attemptedModels.length > 0) {
     lines.push(`النماذج المُجرّبة: ${diag.attemptedModels.join(' → ')}`);
   }
   lines.push(`التفاصيل من Gemini API: ${diag.exactMessage.slice(0, 420)}`);
-  if (diag.attemptLog.length > 1) {
+  if (diag.attemptLog.length > 0) {
     lines.push(
       'سجل المحاولات:',
       ...diag.attemptLog.map(
@@ -340,7 +385,10 @@ export async function generateContentDirectInBrowser(options: {
       exactMessage: err.errorMessage,
       attemptLog: [],
     };
-    console.error('[DirectGemini Browser Error — Missing Key]', diagnostic);
+    console.error(
+      `[DirectGemini Browser Error] code=${diagnostic.errorCode} keyType=${keyType} msg=${diagnostic.exactMessage}`,
+      diagnostic
+    );
     return {
       text: null,
       errorCode: err.errorCode,
@@ -353,25 +401,39 @@ export async function generateContentDirectInBrowser(options: {
     options.preferredModel ||
     (isBrowserPrimaryQuotaExhausted ? HIGH_ACCURACY_FLASH_MODEL : HIGH_ACCURACY_MODEL);
 
-  const attemptModels: string[] = [];
-  const pushUnique = (m: string) => {
-    if (m && !attemptModels.includes(m)) attemptModels.push(m);
+  const baseModels: string[] = [];
+  const pushUnique = (list: string[], m: string) => {
+    if (m && !list.includes(m)) list.push(m);
   };
-  pushUnique(primaryModel);
-  pushUnique(HIGH_ACCURACY_MODEL);
-  pushUnique(HIGH_ACCURACY_FLASH_MODEL);
+  pushUnique(baseModels, primaryModel);
+  pushUnique(baseModels, HIGH_ACCURACY_MODEL);
+  pushUnique(baseModels, HIGH_ACCURACY_FLASH_MODEL);
   for (const fallbackModel of EXTERNAL_FALLBACK_MODELS) {
-    pushUnique(fallbackModel);
+    pushUnique(baseModels, fallbackModel);
   }
 
   let lastErr: any = null;
   let lastModel = primaryModel;
   const attemptLog: Array<{ model: string; mode: string; status: string; message: string }> = [];
+  const executedModels: string[] = [];
 
   for (const { mode, client } of clients) {
     let stopAllModes = false;
-    for (const model of attemptModels) {
+
+    const modeModels = baseModels.filter((m) => {
+      if (mode === 'vertex' && isVertexGemini4Unsupported && m.startsWith('gemini-4-')) {
+        return false;
+      }
+      if (mode === 'developer' && isDeveloperGemini4Unsupported && m.startsWith('gemini-4-')) {
+        return false;
+      }
+      return true;
+    });
+    const activeModels = modeModels.length > 0 ? modeModels : baseModels;
+
+    for (const model of activeModels) {
       lastModel = model;
+      pushUnique(executedModels, model);
       try {
         const config = buildBrowserModelConfig(model, {
           systemInstruction: options.systemInstruction,
@@ -403,7 +465,10 @@ export async function generateContentDirectInBrowser(options: {
           message: errMsg.slice(0, 350),
         };
         attemptLog.push(entry);
-        console.error('[DirectGemini Model Attempt Failed]', entry);
+        console.error(
+          `[DirectGemini Attempt Failed] mode=${mode} model=${model} status=${entry.status} keyType=${keyType} msg=${entry.message}`,
+          entry
+        );
 
         if (
           (httpStatus === 429 ||
@@ -414,16 +479,18 @@ export async function generateContentDirectInBrowser(options: {
           isBrowserPrimaryQuotaExhausted = true;
         }
 
-        if (isFatalKeyError(errMsg)) {
+        if (httpStatus === 404 && model.startsWith('gemini-4-')) {
+          if (mode === 'vertex') isVertexGemini4Unsupported = true;
+          if (mode === 'developer') isDeveloperGemini4Unsupported = true;
+        }
+
+        if (isGloballyFatalKeyError(errMsg)) {
           stopAllModes = true;
           break;
         }
 
-        // If the endpoint itself is disabled (e.g. Vertex vs Developer), switch endpoint mode
-        if (
-          errMsg.toLowerCase().includes('service_disabled') ||
-          errMsg.toLowerCase().includes('aiplatform.googleapis.com')
-        ) {
+        // خطأ مصادقة خاص بنقطة النهاية (مثل 401 لمفتاح AQ. على developer): ننتقل لنقطة النهاية التالية بدلاً من الإيقاف الكامل
+        if (isEndpointAuthOrServiceError(errMsg, httpStatus)) {
           break;
         }
       }
@@ -438,12 +505,15 @@ export async function generateContentDirectInBrowser(options: {
     keyType,
     httpStatus: classified.httpStatus,
     errorCode: classified.errorCode,
-    attemptedModels: attemptModels,
+    attemptedModels: executedModels.length > 0 ? executedModels : baseModels,
     exactMessage: classified.errorMessage,
     attemptLog,
   };
 
-  console.error('[DirectGemini All Models Failed]', diagnostic);
+  console.error(
+    `[DirectGemini All Models Failed] code=${diagnostic.errorCode} http=${diagnostic.httpStatus ?? 'N/A'} keyType=${keyType} attempts=${attemptLog.length} msg=${diagnostic.exactMessage.slice(0, 300)}`,
+    diagnostic
+  );
 
   return {
     text: null,

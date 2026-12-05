@@ -46,6 +46,7 @@ interface ChatMessage {
   isWelcome?: boolean;
   isTemporaryError?: boolean;
   retryPrompt?: string;
+  diagnosticCode?: string;
   diagnosticDetails?: string;
 }
 
@@ -311,7 +312,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
     if (!textToSend) setInputText('');
     setIsLoading(true);
 
-    const appendPoliteTemporaryApology = (diagnosticDetails?: string) => {
+    const appendPoliteTemporaryApology = (diagnosticDetails?: string, diagnosticCode?: string) => {
       const apologyMsg: ChatMessage = {
         id: `temp-err-${Date.now()}`,
         role: 'model',
@@ -320,6 +321,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
         roleId: selectedRole,
         isTemporaryError: true,
         retryPrompt: text,
+        diagnosticCode,
         diagnosticDetails,
       };
       setMessages([...newHistory, apologyMsg]);
@@ -383,15 +385,19 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
       });
 
       if (response.isTemporaryError) {
-        console.error('[JudicialConsultantChat] Consultation request failed:', {
-          errorCode: response.errorCode,
-          technicalError: response.technicalError,
-          diagnosticText: response.diagnosticText,
-          roleId: selectedRole,
-          modelChoice,
-        });
+        console.error(
+          `[JudicialConsultantChat] Consultation request failed: code=${response.errorCode || 'UNKNOWN'} error=${String(response.technicalError || '').slice(0, 260)}`,
+          {
+            errorCode: response.errorCode,
+            technicalError: response.technicalError,
+            diagnosticText: response.diagnosticText,
+            roleId: selectedRole,
+            modelChoice,
+          }
+        );
         appendPoliteTemporaryApology(
-          response.diagnosticText || response.technicalError || response.errorCode
+          response.diagnosticText || response.technicalError || response.errorCode,
+          response.errorCode
         );
         return;
       }
@@ -409,7 +415,8 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
     } catch (err: any) {
       console.error('[JudicialConsultantChat] Unexpected client exception:', err);
       appendPoliteTemporaryApology(
-        `استثناء غير متوقع في المتصفح: ${String(err?.message || err || 'Unknown error')}`
+        `استثناء غير متوقع في المتصفح: ${String(err?.message || err || 'Unknown error')}`,
+        'CLIENT_EXCEPTION'
       );
     } finally {
       setIsLoading(false);
@@ -774,6 +781,7 @@ export const JudicialConsultantChat: React.FC<JudicialConsultantChatProps> = ({
                     <details className="rounded-lg bg-slate-950/70 border border-amber-800/40 px-3 py-2 text-[11px] text-amber-200/90">
                       <summary className="cursor-pointer font-semibold text-amber-300 select-none">
                         عرض تفاصيل الخطأ التقنية للتشخيص
+                        {msg.diagnosticCode ? ` (${msg.diagnosticCode})` : ''}
                       </summary>
                       <pre
                         dir="auto"

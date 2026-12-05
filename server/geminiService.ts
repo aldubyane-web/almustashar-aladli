@@ -32,13 +32,18 @@ function sanitizeServerGeminiKey(raw: string | undefined): string {
     raw
       .replace(/\r/g, '\n')
       .split('\n')
-      .map((line) => line.replace(/[`'"]/g, '').trim())
+      .map((line) =>
+        line
+          .replace(/^\s*(?:export\s+)?(?:VITE_)?GEMINI_API_KEY\s*[:=]\s*/i, '')
+          .replace(/[`'"]/g, '')
+          .trim()
+      )
       .find((line) => line.length > 0 && !line.startsWith('```')) || '';
   if (
-    firstLine.length > 10 &&
+    firstLine.length >= 20 &&
     firstLine !== 'dummy-fallback-key' &&
     firstLine !== 'MY_GEMINI_API_KEY' &&
-    !/\s/.test(firstLine)
+    !/[\s=:]/.test(firstLine)
   ) {
     return firstLine;
   }
@@ -64,12 +69,14 @@ function classifyGeminiServerError(err: any): {
       status: 503,
     };
   }
-  if (lower.includes('service_disabled') || lower.includes('aiplatform.googleapis.com')) {
+  if (lower.includes('service_disabled') || lower.includes('has not been used in project')) {
     return { errorCode: 'SERVICE_DISABLED', errorMessage: rawMessage, status: 403 };
   }
   if (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
+    lower.includes('access_token_type_unsupported') ||
+    lower.includes('unauthenticated') ||
     lower.includes('permission_denied') ||
     lower.includes('403') ||
     lower.includes('401')
@@ -99,9 +106,9 @@ function getServerGeminiClients(): Array<{ mode: GeminiEndpointMode; client: Goo
 
   const isAqKey = apiKey.startsWith('AQ.');
   const modes: GeminiEndpointMode[] = isAqKey
-    ? resolvedEndpointMode === 'vertex'
-      ? ['vertex', 'developer']
-      : ['developer', 'vertex']
+    ? resolvedEndpointMode === 'developer'
+      ? ['developer', 'vertex']
+      : ['vertex', 'developer']
     : ['developer'];
 
   const httpOptions = {

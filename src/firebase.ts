@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
 import appletFirebaseConfig from '../firebase-applet-config.json';
 
 function cleanFirstLine(val: unknown): string {
@@ -8,7 +8,12 @@ function cleanFirstLine(val: unknown): string {
   const firstNonEmpty = val
     .replace(/\r/g, '\n')
     .split('\n')
-    .map((line) => line.replace(/[`'"]/g, '').trim())
+    .map((line) =>
+      line
+        .replace(/^\s*(?:export\s+)?[A-Za-z0-9_]+\s*=\s*/, '')
+        .replace(/[`'"]/g, '')
+        .trim()
+    )
     .find((line) => line.length > 0 && !line.startsWith('```'));
   return firstNonEmpty || '';
 }
@@ -74,13 +79,6 @@ const envMessagingSenderId = sanitizeSenderId(import.meta.env.VITE_FIREBASE_MESS
 const envAppId = sanitizeFirebaseAppId(import.meta.env.VITE_FIREBASE_APP_ID);
 const envDatabaseId = sanitizeDatabaseId(import.meta.env.VITE_FIREBASE_DATABASE_ID);
 
-const hasCompleteCustomProject =
-  Boolean(envProjectId) &&
-  Boolean(envApiKey) &&
-  Boolean(envAppId) &&
-  (envProjectId !== (appletFirebaseConfig.projectId || '').trim() ||
-    envApiKey !== (appletFirebaseConfig.apiKey || '').trim());
-
 const defaultFirebaseConfig = {
   apiKey: sanitizeFirebaseApiKey(appletFirebaseConfig.apiKey),
   authDomain: sanitizeFirebaseHost(appletFirebaseConfig.authDomain),
@@ -90,6 +88,12 @@ const defaultFirebaseConfig = {
   appId: sanitizeFirebaseAppId(appletFirebaseConfig.appId),
 };
 
+const hasCompleteCustomProject =
+  Boolean(envProjectId) &&
+  Boolean(envApiKey) &&
+  (envProjectId !== defaultFirebaseConfig.projectId ||
+    envApiKey !== defaultFirebaseConfig.apiKey);
+
 const resolvedFirebaseConfig = hasCompleteCustomProject
   ? {
       apiKey: envApiKey,
@@ -97,7 +101,7 @@ const resolvedFirebaseConfig = hasCompleteCustomProject
       projectId: envProjectId,
       storageBucket: envStorageBucket || `${envProjectId}.firebasestorage.app`,
       messagingSenderId: envMessagingSenderId,
-      appId: envAppId,
+      appId: envAppId || defaultFirebaseConfig.appId,
     }
   : {
       apiKey: pickConfigValue(envApiKey, defaultFirebaseConfig.apiKey, sanitizeFirebaseApiKey),
@@ -124,9 +128,13 @@ const resolvedFirebaseConfig = hasCompleteCustomProject
       appId: pickConfigValue(envAppId, defaultFirebaseConfig.appId, sanitizeFirebaseAppId),
     };
 
-const resolvedFirestoreDatabaseId = hasCompleteCustomProject
-  ? envDatabaseId
-  : envDatabaseId || sanitizeDatabaseId(appletFirebaseConfig.firestoreDatabaseId);
+const isUsingBundledAppletProject =
+  resolvedFirebaseConfig.projectId === defaultFirebaseConfig.projectId;
+
+// لا نُمرّر معرّف قاعدة بيانات AI Studio المدمجة إلى مشروع Firebase مخصص مختلف (وإلا ستظهر رسالة client is offline)
+const resolvedFirestoreDatabaseId = isUsingBundledAppletProject
+  ? envDatabaseId || sanitizeDatabaseId(appletFirebaseConfig.firestoreDatabaseId)
+  : envDatabaseId;
 
 const missingRequiredKeys = (['apiKey', 'authDomain', 'projectId', 'appId'] as const).filter(
   (key) => !resolvedFirebaseConfig[key]
@@ -137,7 +145,8 @@ export const firebaseConfigStatus = {
   missingKeys: missingRequiredKeys,
   projectId: resolvedFirebaseConfig.projectId,
   authDomain: resolvedFirebaseConfig.authDomain,
-  isCustomExternalProject: hasCompleteCustomProject,
+  databaseId: resolvedFirestoreDatabaseId || '(default)',
+  isCustomExternalProject: !isUsingBundledAppletProject,
 };
 
 if (!firebaseConfigStatus.isValid) {
@@ -147,15 +156,30 @@ if (!firebaseConfigStatus.isValid) {
   );
 }
 
+function createFirestoreInstance(
+  firebaseApp: ReturnType<typeof initializeApp>,
+  databaseId: string
+): ReturnType<typeof getFirestore> {
+  try {
+    return databaseId
+      ? initializeFirestore(
+          firebaseApp,
+          { experimentalAutoDetectLongPolling: true },
+          databaseId
+        )
+      : initializeFirestore(firebaseApp, { experimentalAutoDetectLongPolling: true });
+  } catch {
+    return databaseId ? getFirestore(firebaseApp, databaseId) : getFirestore(firebaseApp);
+  }
+}
+
 let app: ReturnType<typeof initializeApp>;
 let activeDb: ReturnType<typeof getFirestore>;
 let activeAuth: ReturnType<typeof getAuth>;
 
 try {
   app = initializeApp(resolvedFirebaseConfig);
-  activeDb = resolvedFirestoreDatabaseId
-    ? getFirestore(app, resolvedFirestoreDatabaseId)
-    : getFirestore(app);
+  activeDb = createFirestoreInstance(app, resolvedFirestoreDatabaseId);
   activeAuth = getAuth(app);
 } catch (initError) {
   console.error(
@@ -164,7 +188,7 @@ try {
   );
   app = initializeApp(defaultFirebaseConfig, 'fallback-applet-app');
   const fallbackDbId = sanitizeDatabaseId(appletFirebaseConfig.firestoreDatabaseId);
-  activeDb = fallbackDbId ? getFirestore(app, fallbackDbId) : getFirestore(app);
+  activeDb = createFirestoreInstance(app, fallbackDbId);
   activeAuth = getAuth(app);
 }
 
@@ -230,7 +254,9 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.error(
+        `Please check your Firebase configuration. (projectId=${firebaseConfigStatus.projectId}, databaseId=${firebaseConfigStatus.databaseId}, customExternal=${firebaseConfigStatus.isCustomExternalProject})`
+      );
     }
   }
 }

@@ -41,7 +41,14 @@ jobs:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || secrets.API_BASE_URL }}
         run: |
           clean_secret() {
-            printf '%s\n' "$1" | tr '\r' '\n' | sed -e 's/^[`"'\''[:space:]]*//' -e 's/[`"'\''\[[:space:]].*$//' | grep -v '^$' | head -n 1
+            printf '%s\n' "$1" \
+              | tr '\r' '\n' \
+              | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+              | grep -v '^$' \
+              | grep -v '^```' \
+              | head -n 1 \
+              | sed -E 's/^(export[[:space:]]+)?[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*//' \
+              | sed -e 's/^[`"'\''[:space:]]*//' -e 's/[`"'\''[:space:]]*$//'
           }
           export VITE_GEMINI_API_KEY="$(clean_secret "$VITE_GEMINI_API_KEY")"
           export VITE_FIREBASE_API_KEY="$(clean_secret "$VITE_FIREBASE_API_KEY")"
@@ -52,8 +59,15 @@ jobs:
           export VITE_FIREBASE_APP_ID="$(clean_secret "$VITE_FIREBASE_APP_ID")"
           export VITE_FIREBASE_DATABASE_ID="$(clean_secret "$VITE_FIREBASE_DATABASE_ID")"
           export VITE_API_BASE_URL="$(clean_secret "$VITE_API_BASE_URL")"
-          echo "Browser Gemini key configured: $([ -n "$VITE_GEMINI_API_KEY" ] && echo YES || echo NO)"
+          KEY_PREFIX="EMPTY"
+          case "$VITE_GEMINI_API_KEY" in
+            AIza*) KEY_PREFIX="AIza (Gemini Developer API Key)" ;;
+            AQ.*)  KEY_PREFIX="AQ. (Vertex AI Express Key)" ;;
+            ?*)    KEY_PREFIX="OTHER (len=${#VITE_GEMINI_API_KEY})" ;;
+          esac
+          echo "Browser Gemini key status: $KEY_PREFIX"
           echo "Custom Firebase project set: $([ -n "$VITE_FIREBASE_PROJECT_ID" ] && echo YES || echo NO)"
+          echo "Custom Firebase database ID set: $([ -n "$VITE_FIREBASE_DATABASE_ID" ] && echo YES || echo NO)"
           echo "External Gemini API backend URL set: $([ -n "$VITE_API_BASE_URL" ] && echo YES || echo NO)"
           npx vite build --base=./
       - name: Prepare GitHub Pages static routes and verify assets
