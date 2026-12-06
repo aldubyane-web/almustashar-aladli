@@ -1,141 +1,29 @@
-name: Build Signed Android AAB (Google Play)
-
-on:
-  workflow_dispatch:
-    inputs:
-      version_code:
-        description: 'Android Version Code (increment for every Google Play upload, e.g. 1, 2, 3)'
-        required: true
-        default: '2'
-      version_name:
-        description: 'Android Version Name (e.g. 1.0.0)'
-        required: true
-        default: '1.0.1'
-
-permissions:
-  contents: read
-
-jobs:
-  build-aab:
-    runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Validate Android signing secrets
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_PASS" ]; then
-            echo "::error::Missing required GitHub Secrets for Android signing."
-            echo "Please add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_PASSWORD in Repository Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          api-level: 35
-          build-tools: 35.0.0
-
-      - name: Install Bubblewrap CLI
-        run: npm install -g @bubblewrap/cli
-
-      - name: Configure Bubblewrap SDK & JDK paths
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "JAVA_HOME=$JAVA_HOME"
-          ls -lh "$ANDROID_HOME/cmdline-tools" || true
-          ls -lh "$ANDROID_HOME/build-tools" || true
-          SDK_PATH="$ANDROID_HOME"
-          mkdir -p "$HOME/.bubblewrap"
-          cat > "$HOME/.bubblewrap/config.json" <<EOF
-          {
-            "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$SDK_PATH"
-          }
-          EOF
-          cat "$HOME/.bubblewrap/config.json"
-          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_PATH" --licenses >/dev/null 2>&1 || true
-          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_PATH" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
-
-      - name: Prepare TWA build workspace & decode upload keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          VERSION_CODE: ${{ inputs.version_code }}
-          VERSION_NAME: ${{ inputs.version_name }}
-        run: |
-          rm -rf android-twa
-          mkdir -p android-twa
-          cp twa-manifest.json android-twa/twa-manifest.json
-          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > android-twa/android.keystore
-          node -e '
-            const fs = require("fs");
-            const p = "android-twa/twa-manifest.json";
-            const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            const vc = Number.parseInt(process.env.VERSION_CODE || "", 10);
-            if (Number.isFinite(vc) && vc > 0) m.appVersionCode = vc;
-            if (process.env.VERSION_NAME) m.appVersionName = process.env.VERSION_NAME.trim();
-            m.androidSdkPath = process.env.ANDROID_HOME;
-            m.jdkPath = process.env.JAVA_HOME;
-            m.signingKey = {
-              path: "./android.keystore",
-              alias: (process.env.KEY_ALIAS || "my-key-alias").trim()
-            };
-            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-          '
-
-      - name: Print public Upload Key SHA-256 fingerprint
-        env:
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          ALIAS="${KEY_ALIAS:-my-key-alias}"
-          echo "Public Upload Key SHA-256 (note: after Play App Signing enrollment, use the Play App Signing SHA-256 from Google Play Console in assetlinks.json):"
-          keytool -list -v -keystore android-twa/android.keystore -alias "$ALIAS" -storepass "$KEYSTORE_PASS" | grep -E "SHA256:" || true
-
       - name: Generate Gradle project & build signed app-release-bundle.aab
         working-directory: android-twa
         env:
           BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          SDK_DIR="$ANDROID_HOME"
-          echo "Using Android SDK at: $SDK_DIR"
+          echo "Using Android SDK at: $ANDROID_HOME"
           echo "Using JDK at: $JAVA_HOME"
+          ls -lh "$ANDROID_HOME/build-tools/" || true
+          ls -lh "$ANDROID_HOME/platforms/" || true
+          ls -lh "$ANDROID_HOME/platform-tools/adb" || true
+          cat twa-manifest.json
+          
+          # 1. خلي Bubblewrap يجهز مشروع Gradle بس، بدون ما يبني
           bubblewrap update --skipVersionUpgrade --manifest=twa-manifest.json
-          bubblewrap build --skipPwaValidation --androidSdkPath="$SDK_DIR"
-          if [ ! -f app-release-bundle.aab ]; then
-            if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
-              cp app/build/outputs/bundle/release/app-release.aab app-release-bundle.aab
-            else
-              echo "::error::Could not locate generated .aab file."
-              exit 1
-            fi
+          
+          # 2. البناء بـ Gradle مباشرة - هذا يتجاوز فحص Bubblewrap
+          chmod +x gradlew
+          ./gradlew bundleRelease --stacktrace
+          
+          if [ ! -f app/build/outputs/bundle/release/app-release.aab ]; then
+            echo "::error::Could not locate generated .aab file."
+            find . -name "*.aab" || true
+            exit 1
           fi
+          cp app/build/outputs/bundle/release/app-release.aab app-release-bundle.aab
           ls -lh app-release-bundle.aab
-
-      - name: Upload app-release-bundle.aab artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: almustashar-aladli-v${{ inputs.version_name }}-code${{ inputs.version_code }}-aab
-          path: android-twa/app-release-bundle.aab
-          if-no-files-found: error
-          retention-days: 14
