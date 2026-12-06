@@ -18,6 +18,9 @@ permissions:
 jobs:
   build-aab:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,12 +48,22 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 35
+          build-tools: 35.0.0
+
       - name: Install Bubblewrap CLI
         run: npm install -g @bubblewrap/cli
 
       - name: Configure Bubblewrap SDK & JDK paths
         run: |
-          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "JAVA_HOME=$JAVA_HOME"
+          ls -lh "$ANDROID_HOME/cmdline-tools" || true
+          ls -lh "$ANDROID_HOME/build-tools" || true
+          SDK_PATH="$ANDROID_HOME"
           mkdir -p "$HOME/.bubblewrap"
           cat > "$HOME/.bubblewrap/config.json" <<EOF
           {
@@ -58,9 +71,9 @@ jobs:
             "androidSdkPath": "$SDK_PATH"
           }
           EOF
-          if [ -x "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          fi
+          cat "$HOME/.bubblewrap/config.json"
+          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_PATH" --licenses >/dev/null 2>&1 || true
+          yes | "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_PATH" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
 
       - name: Prepare TWA build workspace & decode upload keystore
         env:
@@ -68,7 +81,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION_CODE: ${{ inputs.version_code }}
           VERSION_NAME: ${{ inputs.version_name }}
-          SDK_PATH: ${{ env.ANDROID_HOME || env.ANDROID_SDK_ROOT || '/usr/local/lib/android/sdk' }}
         run: |
           rm -rf android-twa
           mkdir -p android-twa
@@ -81,7 +93,8 @@ jobs:
             const vc = Number.parseInt(process.env.VERSION_CODE || "", 10);
             if (Number.isFinite(vc) && vc > 0) m.appVersionCode = vc;
             if (process.env.VERSION_NAME) m.appVersionName = process.env.VERSION_NAME.trim();
-            if (process.env.SDK_PATH) m.androidSdkPath = process.env.SDK_PATH.trim();
+            m.androidSdkPath = process.env.ANDROID_HOME;
+            m.jdkPath = process.env.JAVA_HOME;
             m.signingKey = {
               path: "./android.keystore",
               alias: (process.env.KEY_ALIAS || "my-key-alias").trim()
@@ -104,23 +117,9 @@ jobs:
           BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          SDK_DIR="/usr/local/lib/android/sdk"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          fi
+          SDK_DIR="$ANDROID_HOME"
           echo "Using Android SDK at: $SDK_DIR"
-          SDK_DIR="$SDK_DIR" node -e '
-            const fs = require("fs");
-            const p = "twa-manifest.json";
-            const m = JSON.parse(fs.readFileSync(p, "utf8"));
-            m.androidSdkPath = process.env.SDK_DIR;
-            if (!m.androidBuildToolsVersion) m.androidBuildToolsVersion = "35.0.0";
-            fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-          '
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null 2>&1 || true
-          fi
+          echo "Using JDK at: $JAVA_HOME"
           bubblewrap update --skipVersionUpgrade --manifest=twa-manifest.json
           bubblewrap build --skipPwaValidation --androidSdkPath="$SDK_DIR"
           if [ ! -f app-release-bundle.aab ]; then
