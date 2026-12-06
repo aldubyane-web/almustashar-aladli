@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'Android Version Code (increment for every Google Play upload, e.g. 1, 2, 3)'
+        description: 'Android Version Code (increment for every Google Play upload, e.g. 2, 3, 4)'
         required: true
         default: '2'
       version_name:
-        description: 'Android Version Name (e.g. 1.0.0)'
+        description: 'Android Version Name (e.g. 1.0.1)'
         required: true
         default: '1.0.1'
 
@@ -21,6 +21,7 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,11 +34,10 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_PASS" ] || [ -z "$KEY_ALIAS" ]; then
-            echo "::error::Missing required GitHub Secrets. You need all 4:"
-            echo "ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS"
+            echo "::error::Missing required GitHub Secrets. Need: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_PASSWORD, ANDROID_KEY_ALIAS"
             exit 1
           fi
-          echo "All 4 secrets found."
+          echo "All 4 signing secrets found."
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -61,14 +61,14 @@ jobs:
 
       - name: Configure Bubblewrap SDK and JDK paths
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "JAVA_HOME=$JAVA_HOME"
-          SDK_PATH="$ANDROID_HOME"
           mkdir -p "$HOME/.bubblewrap"
-          printf '{\n  "jdkPath": "%s",\n  "androidSdkPath": "%s"\n}\n' "$JAVA_HOME" "$SDK_PATH" > "$HOME/.bubblewrap/config.json"
+          cat <<EOF > "$HOME/.bubblewrap/config.json"
+          {
+            "jdkPath": "$JAVA_HOME",
+            "androidSdkPath": "$ANDROID_HOME"
+          }
+          EOF
           cat "$HOME/.bubblewrap/config.json"
-          ls -lh "$SDK_PATH/build-tools/" || true
-          ls -lh "$SDK_PATH/platforms/" || true
 
       - name: Prepare TWA build workspace and decode upload keystore
         env:
@@ -79,9 +79,52 @@ jobs:
         run: |
           rm -rf android-twa
           mkdir -p android-twa
-          cp twa-manifest.json android-twa/twa-manifest.json
-          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > android-twa/android.keystore
-          ls -lh android-twa/android.keystore
+
+          python3 -c '
+          import os, base64, re
+          raw = os.environ.get("KEYSTORE_B64", "")
+          cleaned = re.sub(r"[^A-Za-z0-9+/=]", "", raw)
+          pad = len(cleaned) % 4
+          if pad:
+              cleaned += "=" * (4 - pad)
+          data = base64.b64decode(cleaned)
+          if not data:
+              raise SystemExit("Decoded keystore is empty")
+          with open("android-twa/android.keystore", "wb") as f:
+              f.write(data)
+          print("Decoded keystore bytes:", len(data))
+          '
+
+          if [ -f twa-manifest.json ]; then
+            cp twa-manifest.json android-twa/twa-manifest.json
+          else
+            cat <<EOF > android-twa/twa-manifest.json
+          {
+            "packageId": "com.alzubyani.judicialadvisor",
+            "host": "almustashar-aladli.alzubyani.com",
+            "name": "المستشار العدلي الذكي",
+            "launcherName": "المستشار العدلي",
+            "display": "standalone",
+            "themeColor": "#0F172A",
+            "navigationColor": "#0F172A",
+            "backgroundColor": "#0F172A",
+            "enableNotifications": true,
+            "startUrl": "/",
+            "iconUrl": "https://almustashar-aladli.alzubyani.com/icon-512.png",
+            "maskableIconUrl": "https://almustashar-aladli.alzubyani.com/icon-512.png",
+            "appVersionName": "1.0.1",
+            "appVersionCode": 2,
+            "signingKey": {
+              "path": "./android.keystore",
+              "alias": "my-key-alias"
+            },
+            "splashScreenFadeOutDuration": 300,
+            "fallbackType": "customtabs",
+            "enableSiteSettingsShortcut": true
+          }
+          EOF
+          fi
+
           node -e '
             const fs = require("fs");
             const p = "android-twa/twa-manifest.json";
@@ -96,7 +139,12 @@ jobs:
               alias: process.env.KEY_ALIAS.trim()
             };
             fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
-            console.log("Manifest updated:", JSON.stringify({appVersionCode: m.appVersionCode, appVersionName: m.appVersionName, alias: m.signingKey.alias}));
+            console.log("Manifest updated:", JSON.stringify({
+              packageId: m.packageId,
+              appVersionCode: m.appVersionCode,
+              appVersionName: m.appVersionName,
+              alias: m.signingKey.alias
+            }));
           '
 
       - name: Verify keystore alias and print SHA-256
@@ -104,8 +152,7 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          echo "Checking alias: $KEY_ALIAS"
-          keytool -list -v -keystore android-twa/android.keystore -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASS" | grep -E "Alias name:|SHA256:" || (echo "::error::Alias not found in keystore. Check ANDROID_KEY_ALIAS secret." && exit 1)
+          keytool -list -v -keystore android-twa/android.keystore -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASS" | grep -E "Alias name:|SHA256:" || (echo "::error::Alias not found or wrong keystore password." && exit 1)
 
       - name: Generate Gradle project and build signed app-release-bundle.aab
         working-directory: android-twa
@@ -116,23 +163,25 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          echo "Using Android SDK at: $ANDROID_HOME"
-          echo "Using JDK at: $JAVA_HOME"
-          echo "Using alias: $KEY_ALIAS"
           bubblewrap update --skipVersionUpgrade --manifest=twa-manifest.json
           chmod +x gradlew
           ./gradlew bundleRelease --stacktrace
-          if [ ! -f app/build/outputs/bundle/release/app-release.aab ]; then
+
+          AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+          if [ ! -f "$AAB_SRC" ]; then
             echo "::error::Could not locate generated .aab file."
             find . -name "*.aab" || true
             exit 1
           fi
-          cp app/build/outputs/bundle/release/app-release.aab app-release-unsigned.aab
-          echo "Signing AAB with jarsigner..."
-          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore android.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" app-release-unsigned.aab "$KEY_ALIAS"
-          echo "Verifying signature - must say jar verified..."
-          jarsigner -verify app-release-unsigned.aab
-          cp app-release-unsigned.aab app-release-bundle.aab
+
+          cp "$AAB_SRC" app-release-bundle.aab
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore android.keystore \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEY_PASSWORD" \
+            app-release-bundle.aab "$KEY_ALIAS"
+
+          jarsigner -verify -keystore android.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" app-release-bundle.aab "$KEY_ALIAS"
           ls -lh app-release-bundle.aab
 
       - name: Upload app-release-bundle.aab artifact
