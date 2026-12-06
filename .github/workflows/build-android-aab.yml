@@ -68,6 +68,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VERSION_CODE: ${{ inputs.version_code }}
           VERSION_NAME: ${{ inputs.version_name }}
+          SDK_PATH: ${{ env.ANDROID_HOME || env.ANDROID_SDK_ROOT || '/usr/local/lib/android/sdk' }}
         run: |
           rm -rf android-twa
           mkdir -p android-twa
@@ -80,9 +81,10 @@ jobs:
             const vc = Number.parseInt(process.env.VERSION_CODE || "", 10);
             if (Number.isFinite(vc) && vc > 0) m.appVersionCode = vc;
             if (process.env.VERSION_NAME) m.appVersionName = process.env.VERSION_NAME.trim();
+            if (process.env.SDK_PATH) m.androidSdkPath = process.env.SDK_PATH.trim();
             m.signingKey = {
               path: "./android.keystore",
-              alias: (process.env.KEY_ALIAS || m.signingKey?.alias || "judicialadvisor").trim()
+              alias: (process.env.KEY_ALIAS || "my-key-alias").trim()
             };
             fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
           '
@@ -92,7 +94,7 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          ALIAS="${KEY_ALIAS:-judicialadvisor}"
+          ALIAS="${KEY_ALIAS:-my-key-alias}"
           echo "Public Upload Key SHA-256 (note: after Play App Signing enrollment, use the Play App Signing SHA-256 from Google Play Console in assetlinks.json):"
           keytool -list -v -keystore android-twa/android.keystore -alias "$ALIAS" -storepass "$KEYSTORE_PASS" | grep -E "SHA256:" || true
 
